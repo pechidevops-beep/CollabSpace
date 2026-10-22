@@ -453,6 +453,14 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       if (data?.ok === false) continue;
     }
     assert.ok(rateLimited, 'User must be rate limited after 10 join attempts');
+
+    // Prove that failed attempts persisted in join_attempts (not rolled back)
+    const { data: attempts, error: attErr } = await adminClient
+      .from('join_attempts')
+      .select('id, action')
+      .eq('user_id', users.outsider.id);
+    assert.equal(attErr, null, 'Should be able to query join_attempts with service role');
+    assert.ok(attempts && attempts.length >= 10, `join_attempts must retain >= 10 rows, got ${attempts?.length}`);
   });
 
   test('15. Prove: direct notification insert fails and activity spoofing fails', async (t) => {
