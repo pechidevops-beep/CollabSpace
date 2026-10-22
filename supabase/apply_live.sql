@@ -1197,18 +1197,15 @@ CREATE TABLE IF NOT EXISTS public.join_attempts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   action TEXT NOT NULL DEFAULT 'join',
-  ip INET,
   attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.join_attempts ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
 ALTER TABLE public.join_attempts ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'join';
-ALTER TABLE public.join_attempts ADD COLUMN IF NOT EXISTS ip INET;
 
 DROP INDEX IF EXISTS public.idx_join_attempts_user_time;
 DROP INDEX IF EXISTS public.idx_join_attempts_user_action_time;
 CREATE INDEX IF NOT EXISTS idx_join_attempts_user_action_time ON public.join_attempts (user_id, action, attempted_at DESC);
-CREATE INDEX IF NOT EXISTS idx_join_attempts_ip_action_time ON public.join_attempts (ip, action, attempted_at DESC) WHERE ip IS NOT NULL;
 
 -- Enable RLS and revoke all client access from anon and authenticated (Item 5)
 ALTER TABLE public.join_attempts ENABLE ROW LEVEL SECURITY;
@@ -1247,6 +1244,10 @@ END;
 $$;
 
 -- Rate-limited join_code regeneration RPC (owner/admin only) (Item 4)
+-- Returns the new join code on success, or a JSON string on failure.
+-- Failure paths return structured JSON instead of RAISE to ensure the
+-- join_attempts insert is not rolled back by the exception.
+-- Only the rate-limit-exceeded path uses RAISE (hard block).
 CREATE OR REPLACE FUNCTION public.regenerate_join_code(workspace_id UUID)
 RETURNS text
 LANGUAGE plpgsql
@@ -1257,34 +1258,12 @@ DECLARE
   v_caller_id UUID;
   v_caller_role TEXT;
   v_recent_user_attempts INT;
-  v_recent_ip_attempts INT;
   v_new_code TEXT;
-  v_raw_ip TEXT;
-  v_headers JSON;
-  v_ip INET := NULL;
 BEGIN
   v_caller_id := auth.uid();
   IF v_caller_id IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
   END IF;
-
-  -- Extract client IP from request.headers if present (PostgREST), safely handling null/missing headers
-  BEGIN
-    v_raw_ip := current_setting('request.headers', true);
-    IF v_raw_ip IS NOT NULL AND v_raw_ip <> '' THEN
-      v_headers := v_raw_ip::json;
-      v_raw_ip := coalesce(
-        v_headers->>'cf-connecting-ip',
-        split_part(v_headers->>'x-forwarded-for', ',', 1),
-        v_headers->>'x-real-ip'
-      );
-      IF v_raw_ip IS NOT NULL AND trim(v_raw_ip) <> '' THEN
-        v_ip := trim(v_raw_ip)::inet;
-      END IF;
-    END IF;
-  EXCEPTION WHEN OTHERS THEN
-    v_ip := NULL;
-  END;
 
   -- 1. Rate limiting: max 10 failed regenerations per 10 minutes per user
   SELECT count(*)
@@ -1298,20 +1277,6 @@ BEGIN
     RAISE EXCEPTION 'Too many join code requests. Please try again later.';
   END IF;
 
-  -- Secondary generous IP rate limit (100 attempts / 10 min) when IP is available
-  IF v_ip IS NOT NULL THEN
-    SELECT count(*)
-    INTO v_recent_ip_attempts
-    FROM public.join_attempts
-    WHERE ip = v_ip
-      AND action = 'regenerate'
-      AND attempted_at > (now() - interval '10 minutes');
-
-    IF v_recent_ip_attempts >= 100 THEN
-      RAISE EXCEPTION 'Too many join code requests from this network. Please try again later.';
-    END IF;
-  END IF;
-
   -- 2. Check permissions (owner or admin only)
   SELECT wm.role INTO v_caller_role
   FROM public.workspace_members wm
@@ -1320,10 +1285,11 @@ BEGIN
 
   IF v_caller_role IS NULL OR v_caller_role NOT IN ('owner', 'admin') THEN
     -- Log failed regeneration attempt (unauthorized caller)
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_caller_id, 'regenerate', v_ip, now());
+    -- Uses RETURN instead of RAISE so the INSERT is committed.
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_caller_id, 'regenerate', now());
 
-    RAISE EXCEPTION 'Permission denied. Only owners and admins can regenerate join codes.';
+    RETURN json_build_object('ok', false, 'error', 'Permission denied. Only owners and admins can regenerate join codes.')::text;
   END IF;
 
   -- 3. Generate new code and update workspace with authorization flag
@@ -1351,6 +1317,13 @@ GRANT EXECUTE ON FUNCTION public.regenerate_join_code(UUID) TO authenticated;
 -- 3. RATE-LIMITED JOIN WORKSPACE RPC
 -- ============================================================================
 
+-- Returns JSONB: {ok:true, workspace_id, workspace_name, role} on success,
+-- or {ok:false, error:'...'} on failure.
+-- Failure paths use RETURN (not RAISE) so the join_attempts INSERT persists.
+-- Only the rate-limit-exceeded path uses RAISE (hard block).
+-- IP-based rate limiting has been removed because x-forwarded-for is
+-- client-controlled and an attacker could lock out a whole classroom or
+-- trivially evade it by rotating the header value.
 CREATE OR REPLACE FUNCTION public.join_workspace(code text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1361,41 +1334,19 @@ DECLARE
   v_user_id UUID;
   v_clean_code TEXT;
   v_recent_user_attempts INT;
-  v_recent_ip_attempts INT;
   v_workspace RECORD;
   v_member_id UUID;
-  v_raw_ip TEXT;
-  v_headers JSON;
-  v_ip INET := NULL;
 BEGIN
   v_user_id := auth.uid();
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
   END IF;
 
-  -- Extract client IP from request.headers if present (PostgREST), safely handling null/missing headers
-  BEGIN
-    v_raw_ip := current_setting('request.headers', true);
-    IF v_raw_ip IS NOT NULL AND v_raw_ip <> '' THEN
-      v_headers := v_raw_ip::json;
-      v_raw_ip := coalesce(
-        v_headers->>'cf-connecting-ip',
-        split_part(v_headers->>'x-forwarded-for', ',', 1),
-        v_headers->>'x-real-ip'
-      );
-      IF v_raw_ip IS NOT NULL AND trim(v_raw_ip) <> '' THEN
-        v_ip := trim(v_raw_ip)::inet;
-      END IF;
-    END IF;
-  EXCEPTION WHEN OTHERS THEN
-    v_ip := NULL;
-  END;
-
   -- 0. Clean up join attempts older than 1 day
   DELETE FROM public.join_attempts
   WHERE attempted_at < (now() - interval '1 day');
 
-  -- 1. Rate limit: max 10 failed attempts per 10 minutes per user (tracked separately via action = 'join')
+  -- 1. Rate limit: max 10 failed attempts per 10 minutes per user
   SELECT count(*)
   INTO v_recent_user_attempts
   FROM public.join_attempts
@@ -1407,26 +1358,12 @@ BEGIN
     RAISE EXCEPTION 'Too many join attempts. Please try again later.';
   END IF;
 
-  -- Secondary generous limit per IP (100 attempts / 10 min) to accommodate shared classroom NATs
-  IF v_ip IS NOT NULL THEN
-    SELECT count(*)
-    INTO v_recent_ip_attempts
-    FROM public.join_attempts
-    WHERE ip = v_ip
-      AND action = 'join'
-      AND attempted_at > (now() - interval '10 minutes');
-
-    IF v_recent_ip_attempts >= 100 THEN
-      RAISE EXCEPTION 'Too many join attempts from this network. Please try again later.';
-    END IF;
-  END IF;
-
   -- 2. Validate format and lookup workspace
   v_clean_code := upper(trim(code));
   IF v_clean_code IS NULL OR length(v_clean_code) < 5 THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'Invalid workspace code.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'Invalid workspace code.');
   END IF;
 
   SELECT id, name, owner_id
@@ -1436,24 +1373,24 @@ BEGIN
 
   -- Identical error message for wrong, non-existent, or expired code
   IF NOT FOUND THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'Invalid workspace code.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'Invalid workspace code.');
   END IF;
 
   IF v_workspace.owner_id = v_user_id THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'You are the owner of this workspace already.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'You are the owner of this workspace already.');
   END IF;
 
   IF EXISTS (
     SELECT 1 FROM public.workspace_members
     WHERE workspace_id = v_workspace.id AND user_id = v_user_id
   ) THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'You are already a member of this workspace.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'You are already a member of this workspace.');
   END IF;
 
   -- 3. Insert contributor role only (SUCCESS - does NOT insert into join_attempts)
@@ -1466,6 +1403,7 @@ BEGIN
   VALUES ('workspace_joined', v_user_id, v_workspace.id, 'A member joined workspace "' || v_workspace.name || '".');
 
   RETURN jsonb_build_object(
+    'ok', true,
     'workspace_id', v_workspace.id,
     'workspace_name', v_workspace.name,
     'role', 'contributor'

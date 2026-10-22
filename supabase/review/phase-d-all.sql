@@ -1900,18 +1900,15 @@ CREATE TABLE IF NOT EXISTS public.join_attempts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
   action TEXT NOT NULL DEFAULT 'join',
-  ip INET,
   attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.join_attempts ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
 ALTER TABLE public.join_attempts ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'join';
-ALTER TABLE public.join_attempts ADD COLUMN IF NOT EXISTS ip INET;
 
 DROP INDEX IF EXISTS public.idx_join_attempts_user_time;
 DROP INDEX IF EXISTS public.idx_join_attempts_user_action_time;
 CREATE INDEX IF NOT EXISTS idx_join_attempts_user_action_time ON public.join_attempts (user_id, action, attempted_at DESC);
-CREATE INDEX IF NOT EXISTS idx_join_attempts_ip_action_time ON public.join_attempts (ip, action, attempted_at DESC) WHERE ip IS NOT NULL;
 
 -- Enable RLS and revoke all client access from anon and authenticated (Item 5)
 ALTER TABLE public.join_attempts ENABLE ROW LEVEL SECURITY;
@@ -1950,6 +1947,10 @@ END;
 $$;
 
 -- Rate-limited join_code regeneration RPC (owner/admin only) (Item 4)
+-- Returns the new join code on success, or a JSON string on failure.
+-- Failure paths return structured JSON instead of RAISE to ensure the
+-- join_attempts insert is not rolled back by the exception.
+-- Only the rate-limit-exceeded path uses RAISE (hard block).
 CREATE OR REPLACE FUNCTION public.regenerate_join_code(workspace_id UUID)
 RETURNS text
 LANGUAGE plpgsql
@@ -1960,34 +1961,12 @@ DECLARE
   v_caller_id UUID;
   v_caller_role TEXT;
   v_recent_user_attempts INT;
-  v_recent_ip_attempts INT;
   v_new_code TEXT;
-  v_raw_ip TEXT;
-  v_headers JSON;
-  v_ip INET := NULL;
 BEGIN
   v_caller_id := auth.uid();
   IF v_caller_id IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
   END IF;
-
-  -- Extract client IP from request.headers if present (PostgREST), safely handling null/missing headers
-  BEGIN
-    v_raw_ip := current_setting('request.headers', true);
-    IF v_raw_ip IS NOT NULL AND v_raw_ip <> '' THEN
-      v_headers := v_raw_ip::json;
-      v_raw_ip := coalesce(
-        v_headers->>'cf-connecting-ip',
-        split_part(v_headers->>'x-forwarded-for', ',', 1),
-        v_headers->>'x-real-ip'
-      );
-      IF v_raw_ip IS NOT NULL AND trim(v_raw_ip) <> '' THEN
-        v_ip := trim(v_raw_ip)::inet;
-      END IF;
-    END IF;
-  EXCEPTION WHEN OTHERS THEN
-    v_ip := NULL;
-  END;
 
   -- 1. Rate limiting: max 10 failed regenerations per 10 minutes per user
   SELECT count(*)
@@ -2001,20 +1980,6 @@ BEGIN
     RAISE EXCEPTION 'Too many join code requests. Please try again later.';
   END IF;
 
-  -- Secondary generous IP rate limit (100 attempts / 10 min) when IP is available
-  IF v_ip IS NOT NULL THEN
-    SELECT count(*)
-    INTO v_recent_ip_attempts
-    FROM public.join_attempts
-    WHERE ip = v_ip
-      AND action = 'regenerate'
-      AND attempted_at > (now() - interval '10 minutes');
-
-    IF v_recent_ip_attempts >= 100 THEN
-      RAISE EXCEPTION 'Too many join code requests from this network. Please try again later.';
-    END IF;
-  END IF;
-
   -- 2. Check permissions (owner or admin only)
   SELECT wm.role INTO v_caller_role
   FROM public.workspace_members wm
@@ -2023,10 +1988,11 @@ BEGIN
 
   IF v_caller_role IS NULL OR v_caller_role NOT IN ('owner', 'admin') THEN
     -- Log failed regeneration attempt (unauthorized caller)
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_caller_id, 'regenerate', v_ip, now());
+    -- Uses RETURN instead of RAISE so the INSERT is committed.
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_caller_id, 'regenerate', now());
 
-    RAISE EXCEPTION 'Permission denied. Only owners and admins can regenerate join codes.';
+    RETURN json_build_object('ok', false, 'error', 'Permission denied. Only owners and admins can regenerate join codes.')::text;
   END IF;
 
   -- 3. Generate new code and update workspace with authorization flag
@@ -2054,6 +2020,13 @@ GRANT EXECUTE ON FUNCTION public.regenerate_join_code(UUID) TO authenticated;
 -- 3. RATE-LIMITED JOIN WORKSPACE RPC
 -- ============================================================================
 
+-- Returns JSONB: {ok:true, workspace_id, workspace_name, role} on success,
+-- or {ok:false, error:'...'} on failure.
+-- Failure paths use RETURN (not RAISE) so the join_attempts INSERT persists.
+-- Only the rate-limit-exceeded path uses RAISE (hard block).
+-- IP-based rate limiting has been removed because x-forwarded-for is
+-- client-controlled and an attacker could lock out a whole classroom or
+-- trivially evade it by rotating the header value.
 CREATE OR REPLACE FUNCTION public.join_workspace(code text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2064,41 +2037,19 @@ DECLARE
   v_user_id UUID;
   v_clean_code TEXT;
   v_recent_user_attempts INT;
-  v_recent_ip_attempts INT;
   v_workspace RECORD;
   v_member_id UUID;
-  v_raw_ip TEXT;
-  v_headers JSON;
-  v_ip INET := NULL;
 BEGIN
   v_user_id := auth.uid();
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
   END IF;
 
-  -- Extract client IP from request.headers if present (PostgREST), safely handling null/missing headers
-  BEGIN
-    v_raw_ip := current_setting('request.headers', true);
-    IF v_raw_ip IS NOT NULL AND v_raw_ip <> '' THEN
-      v_headers := v_raw_ip::json;
-      v_raw_ip := coalesce(
-        v_headers->>'cf-connecting-ip',
-        split_part(v_headers->>'x-forwarded-for', ',', 1),
-        v_headers->>'x-real-ip'
-      );
-      IF v_raw_ip IS NOT NULL AND trim(v_raw_ip) <> '' THEN
-        v_ip := trim(v_raw_ip)::inet;
-      END IF;
-    END IF;
-  EXCEPTION WHEN OTHERS THEN
-    v_ip := NULL;
-  END;
-
   -- 0. Clean up join attempts older than 1 day
   DELETE FROM public.join_attempts
   WHERE attempted_at < (now() - interval '1 day');
 
-  -- 1. Rate limit: max 10 failed attempts per 10 minutes per user (tracked separately via action = 'join')
+  -- 1. Rate limit: max 10 failed attempts per 10 minutes per user
   SELECT count(*)
   INTO v_recent_user_attempts
   FROM public.join_attempts
@@ -2110,26 +2061,12 @@ BEGIN
     RAISE EXCEPTION 'Too many join attempts. Please try again later.';
   END IF;
 
-  -- Secondary generous limit per IP (100 attempts / 10 min) to accommodate shared classroom NATs
-  IF v_ip IS NOT NULL THEN
-    SELECT count(*)
-    INTO v_recent_ip_attempts
-    FROM public.join_attempts
-    WHERE ip = v_ip
-      AND action = 'join'
-      AND attempted_at > (now() - interval '10 minutes');
-
-    IF v_recent_ip_attempts >= 100 THEN
-      RAISE EXCEPTION 'Too many join attempts from this network. Please try again later.';
-    END IF;
-  END IF;
-
   -- 2. Validate format and lookup workspace
   v_clean_code := upper(trim(code));
   IF v_clean_code IS NULL OR length(v_clean_code) < 5 THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'Invalid workspace code.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'Invalid workspace code.');
   END IF;
 
   SELECT id, name, owner_id
@@ -2139,24 +2076,24 @@ BEGIN
 
   -- Identical error message for wrong, non-existent, or expired code
   IF NOT FOUND THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'Invalid workspace code.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'Invalid workspace code.');
   END IF;
 
   IF v_workspace.owner_id = v_user_id THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'You are the owner of this workspace already.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'You are the owner of this workspace already.');
   END IF;
 
   IF EXISTS (
     SELECT 1 FROM public.workspace_members
     WHERE workspace_id = v_workspace.id AND user_id = v_user_id
   ) THEN
-    INSERT INTO public.join_attempts (user_id, action, ip, attempted_at)
-    VALUES (v_user_id, 'join', v_ip, now());
-    RAISE EXCEPTION 'You are already a member of this workspace.';
+    INSERT INTO public.join_attempts (user_id, action, attempted_at)
+    VALUES (v_user_id, 'join', now());
+    RETURN jsonb_build_object('ok', false, 'error', 'You are already a member of this workspace.');
   END IF;
 
   -- 3. Insert contributor role only (SUCCESS - does NOT insert into join_attempts)
@@ -2169,6 +2106,7 @@ BEGIN
   VALUES ('workspace_joined', v_user_id, v_workspace.id, 'A member joined workspace "' || v_workspace.name || '".');
 
   RETURN jsonb_build_object(
+    'ok', true,
     'workspace_id', v_workspace.id,
     'workspace_name', v_workspace.name,
     'role', 'contributor'
@@ -3355,9 +3293,33 @@ const adminClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
+// Additional safety guard: refuse unless public.__test_project_marker exists.
+// This prevents accidental execution against any real project that lacks the marker.
+// See supabase/reset_test.sql for how to create this marker on your TEST project.
+async function checkTestMarker() {
+  const { error } = await adminClient.rpc('__test_project_marker_check').catch(() => ({ error: { message: 'RPC not found' } }));
+  // Fallback: check if the table exists
+  const { data, error: tableErr } = await adminClient
+    .from('__test_project_marker')
+    .select('*')
+    .limit(1);
+  if (tableErr && tableErr.code !== 'PGRST116') {
+    // PGRST116 = "The result contains 0 rows" — table exists but empty, which is fine
+    if (tableErr.message?.includes('does not exist') || tableErr.code === '42P01' || tableErr.code === 'PGRST204') {
+      console.error(`\x1b[31m[SAFETY ABORT]\x1b[0m public.__test_project_marker table does not exist on ${SUPABASE_URL}.`);
+      console.error('This safety guard ensures the rehearsal seed only runs on a properly marked TEST project.');
+      console.error('To create the marker: CREATE TABLE IF NOT EXISTS public.__test_project_marker (created_at timestamptz default now());');
+      process.exit(1);
+    }
+  }
+}
+
 async function main() {
   console.log(`\x1b[34m[INFO]\x1b[0m Connecting to Supabase at: ${SUPABASE_URL}`);
   console.log('\x1b[34m[INFO]\x1b[0m Seeding pre-migration rehearsal data using service role...\n');
+
+  // Safety: refuse unless __test_project_marker table exists
+  await checkTestMarker();
 
   const timestamp = Date.now();
   const users = {};
@@ -3634,12 +3596,130 @@ main().catch((err) => {
 
 
 /******************************************************************************
+ * [FILE]: supabase/reset_test.sql
+ * [DESCRIPTION]: SCHEMA RESET SCRIPT (TEST ONLY)
+ ******************************************************************************/
+
+-- ============================================================================
+-- supabase/reset_test.sql
+-- ============================================================================
+-- PURPOSE: Drop and recreate the public schema with Supabase's default grants
+-- and privileges so the full migration baseline can be re-run on a TEST project.
+--
+-- ██╗    ██╗ █████╗ ██████╗ ███╗   ██╗██╗███╗   ██╗ ██████╗
+-- ██║    ██║██╔══██╗██╔══██╗████╗  ██║██║████╗  ██║██╔════╝
+-- ██║ █╗ ██║███████║██████╔╝██╔██╗ ██║██║██╔██╗ ██║██║  ███╗
+-- ██║███╗██║██╔══██║██╔══██╗██║╚██╗██║██║██║╚██╗██║██║   ██║
+-- ╚███╔███╔╝██║  ██║██║  ██║██║ ╚████║██║██║ ╚████║╚██████╔╝
+--  ╚══╝╚══╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝╚═╝  ╚═══╝ ╚═════╝
+--
+-- THIS SCRIPT MUST NEVER BE RUN ON THE LIVE / PRODUCTION DATABASE.
+-- THIS SCRIPT MUST NEVER BE RUN ON THE LIVE / PRODUCTION DATABASE.
+-- THIS SCRIPT MUST NEVER BE RUN ON THE LIVE / PRODUCTION DATABASE.
+--
+-- It is designed ONLY for dedicated test environments where the schema can be
+-- fully reset. Running it on production WILL destroy all application data,
+-- policies, functions, triggers, and tables.
+--
+-- ============================================================================
+-- PREREQUISITE: CREATE THE MARKER TABLE ON YOUR TEST PROJECT
+-- ============================================================================
+-- Before this script can run, you must create the safety marker table ONCE
+-- on your test project using the Supabase SQL Editor or psql:
+--
+--   CREATE TABLE IF NOT EXISTS public.__test_project_marker (
+--     created_at timestamptz NOT NULL DEFAULT now()
+--   );
+--   INSERT INTO public.__test_project_marker DEFAULT VALUES;
+--
+-- This marker proves the database is explicitly designated for testing.
+-- The marker should NEVER be created on production.
+-- ============================================================================
+
+-- ============================================================================
+-- SAFETY GUARD: Abort unless public.__test_project_marker exists
+-- ============================================================================
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = '__test_project_marker'
+  ) THEN
+    RAISE EXCEPTION
+      'SAFETY ABORT: public.__test_project_marker does not exist. '
+      'This script MUST NEVER be run on LIVE/PRODUCTION. '
+      'Create the marker on your TEST project first: '
+      'CREATE TABLE IF NOT EXISTS public.__test_project_marker (created_at timestamptz default now());';
+  END IF;
+END $$;
+
+-- ============================================================================
+-- 1. DROP APP_PRIVATE SCHEMA (if exists from security_helpers migration)
+-- ============================================================================
+DROP SCHEMA IF EXISTS app_private CASCADE;
+
+-- ============================================================================
+-- 2. DROP AND RECREATE PUBLIC SCHEMA
+-- ============================================================================
+-- CASCADE drops everything: tables, functions, triggers, types, policies, views
+DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
+
+-- ============================================================================
+-- 3. RESTORE SUPABASE DEFAULT GRANTS AND PRIVILEGES
+-- ============================================================================
+-- Supabase projects have specific default grants on the public schema for
+-- the built-in roles: anon, authenticated, and service_role.
+
+-- Schema usage
+GRANT USAGE ON SCHEMA public TO anon;
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT USAGE ON SCHEMA public TO service_role;
+
+-- service_role gets full access (Supabase default)
+GRANT ALL ON SCHEMA public TO service_role;
+
+-- Default privileges for future objects created by postgres (the default role)
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON SEQUENCES TO anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO service_role;
+
+-- ============================================================================
+-- 4. RECREATE THE TEST MARKER TABLE (it was dropped with the schema)
+-- ============================================================================
+CREATE TABLE public.__test_project_marker (
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO public.__test_project_marker DEFAULT VALUES;
+
+-- ============================================================================
+-- DONE. The public schema is now clean and ready for a fresh baseline run.
+-- ============================================================================
+-- Next steps:
+--   1. Run 20261015000000_live_schema_baseline.sql
+--   2. (Optional) Run supabase/rehearsal_seed.js to insert test data
+--   3. Run migrations 1-5 (or supabase/apply_live.sql)
+--   4. Run supabase/validate_constraints.sql
+--   5. Run npm run test:rls
+-- ============================================================================
+
+
+/******************************************************************************
  * [FILE]: test/rls.test.js
  * [DESCRIPTION]: AUTOMATED SECURITY & RLS TEST SUITE
  ******************************************************************************/
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
@@ -3682,6 +3762,8 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
   let anonClient;
   const users = {};
   const clients = {};
+  // Random suffix ensures each test run creates unique users
+  const runId = crypto.randomUUID().slice(0, 8);
   let teamWorkspace;
   let classroomWorkspace;
   let studentARepo;
@@ -3703,9 +3785,21 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
+    // Verify __test_project_marker exists (defense-in-depth beyond URL check)
+    const { error: markerErr } = await adminClient
+      .from('__test_project_marker')
+      .select('*')
+      .limit(1);
+    if (markerErr && (markerErr.message?.includes('does not exist') || markerErr.code === '42P01' || markerErr.code === 'PGRST204')) {
+      throw new Error(
+        `SAFETY ABORT: public.__test_project_marker table does not exist on ${SUPABASE_URL}. ` +
+        'Create it with: CREATE TABLE IF NOT EXISTS public.__test_project_marker (created_at timestamptz default now());'
+      );
+    }
+
     const roles = ['owner', 'admin', 'studentA', 'studentB', 'viewer', 'outsider'];
     for (const r of roles) {
-      const email = `test_${r}_${Date.now()}@testcollabspace.internal`;
+      const email = `test_${r}_${runId}@testcollabspace.internal`;
       const password = 'TestSecurePassword123!';
       const { data, error } = await adminClient.auth.admin.createUser({
         email,
@@ -3809,6 +3903,17 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
 
   after(async () => {
     if (adminClient && users) {
+      // Clean up join_attempts for test users
+      const userIds = Object.values(users).map((u) => u.id).filter(Boolean);
+      if (userIds.length > 0) {
+        await adminClient
+          .from('join_attempts')
+          .delete()
+          .in('user_id', userIds)
+          .catch(() => {});
+      }
+
+      // Delete test users (cascades workspaces, memberships, etc.)
       for (const u of Object.values(users)) {
         try {
           await adminClient.auth.admin.deleteUser(u.id);
@@ -4049,16 +4154,22 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
   test('14. Prove: join_workspace rate limiting and identical errors', async (t) => {
     if (!SERVICE_ROLE_KEY) return t.skip('Requires live test environment credentials');
 
-    const { error: err1 } = await clients.outsider.rpc('join_workspace', { code: 'INVALID-CODE-999' });
-    assert.ok(err1?.message?.includes('Invalid workspace code.'));
+    // join_workspace now returns {ok:false, error:'...'} on failures instead of throwing
+    const { data: d1, error: err1 } = await clients.outsider.rpc('join_workspace', { code: 'INVALID-CODE-999' });
+    assert.equal(err1, null, 'RPC should not throw on invalid code');
+    assert.equal(d1?.ok, false, 'Should return ok:false for invalid code');
+    assert.ok(d1?.error?.includes('Invalid workspace code.'));
 
     let rateLimited = false;
     for (let i = 0; i < 11; i++) {
-      const { error } = await clients.outsider.rpc('join_workspace', { code: `FAKE-${i}` });
+      const { data, error } = await clients.outsider.rpc('join_workspace', { code: `FAKE-${i}` });
+      // Rate limit exceeded still RAISE EXCEPTIONs (returns as error)
       if (error?.message?.includes('Too many join attempts')) {
         rateLimited = true;
         break;
       }
+      // Failures before rate limit return as data with ok:false
+      if (data?.ok === false) continue;
     }
     assert.ok(rateLimited, 'User must be rate limited after 10 join attempts');
   });
@@ -4177,11 +4288,19 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       .eq('id', wsWithWeakCode.id);
     assert.ok(directUpdateErr !== null, 'Direct update to join_code must be rejected by trigger');
 
-    // 3. Contributor/outsider calling regenerate_join_code fails
-    const { error: contributorRegenErr } = await clients.studentA.rpc('regenerate_join_code', {
+    // 3. Contributor/outsider calling regenerate_join_code returns failure JSON
+    const { data: contributorRegenData, error: contributorRegenErr } = await clients.studentA.rpc('regenerate_join_code', {
       workspace_id: wsWithWeakCode.id,
     });
-    assert.ok(contributorRegenErr !== null, 'Contributor cannot regenerate join code');
+    // regenerate_join_code now returns JSON text on permission denied
+    if (contributorRegenErr) {
+      assert.ok(contributorRegenErr.message?.includes('Permission denied'), 'Contributor regeneration should be denied');
+    } else {
+      // Parse the JSON response
+      const parsed = typeof contributorRegenData === 'string' ? JSON.parse(contributorRegenData) : contributorRegenData;
+      assert.equal(parsed.ok, false, 'Contributor regeneration should return ok:false');
+      assert.ok(parsed.error?.includes('Permission denied'), 'Contributor must be denied regeneration');
+    }
 
     // 4. Owner calling regenerate_join_code succeeds
     const { data: newCode, error: ownerRegenErr } = await clients.owner.rpc('regenerate_join_code', {

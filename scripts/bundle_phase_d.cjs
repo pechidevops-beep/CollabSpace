@@ -57,6 +57,7 @@ const allReviewFiles = [
   { label: 'VALIDATE CONSTRAINTS SCRIPT', path: 'supabase/validate_constraints.sql' },
   { label: 'SECURITY ADVISOR EQUIVALENT AUDIT QUERIES', path: 'supabase/security_advisor.sql' },
   { label: 'PRE-MIGRATION REHEARSAL SEED SCRIPT', path: 'supabase/rehearsal_seed.js' },
+  { label: 'SCHEMA RESET SCRIPT (TEST ONLY)', path: 'supabase/reset_test.sql' },
   { label: 'AUTOMATED SECURITY & RLS TEST SUITE', path: 'test/rls.test.js' },
   { label: 'TEST AND LIVE DEPLOYMENT RUNBOOK', path: 'docs/test-runbook.md' }
 ];
