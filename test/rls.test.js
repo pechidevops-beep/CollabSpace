@@ -1,5 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
@@ -42,6 +43,8 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
   let anonClient;
   const users = {};
   const clients = {};
+  // Random suffix ensures each test run creates unique users
+  const runId = crypto.randomUUID().slice(0, 8);
   let teamWorkspace;
   let classroomWorkspace;
   let studentARepo;
@@ -63,9 +66,21 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
+    // Verify __test_project_marker exists (defense-in-depth beyond URL check)
+    const { error: markerErr } = await adminClient
+      .from('__test_project_marker')
+      .select('*')
+      .limit(1);
+    if (markerErr && (markerErr.message?.includes('does not exist') || markerErr.code === '42P01' || markerErr.code === 'PGRST204')) {
+      throw new Error(
+        `SAFETY ABORT: public.__test_project_marker table does not exist on ${SUPABASE_URL}. ` +
+        'Create it with: CREATE TABLE IF NOT EXISTS public.__test_project_marker (created_at timestamptz default now());'
+      );
+    }
+
     const roles = ['owner', 'admin', 'studentA', 'studentB', 'viewer', 'outsider'];
     for (const r of roles) {
-      const email = `test_${r}_${Date.now()}@testcollabspace.internal`;
+      const email = `test_${r}_${runId}@testcollabspace.internal`;
       const password = 'TestSecurePassword123!';
       const { data, error } = await adminClient.auth.admin.createUser({
         email,
@@ -169,6 +184,17 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
 
   after(async () => {
     if (adminClient && users) {
+      // Clean up join_attempts for test users
+      const userIds = Object.values(users).map((u) => u.id).filter(Boolean);
+      if (userIds.length > 0) {
+        await adminClient
+          .from('join_attempts')
+          .delete()
+          .in('user_id', userIds)
+          .catch(() => {});
+      }
+
+      // Delete test users (cascades workspaces, memberships, etc.)
       for (const u of Object.values(users)) {
         try {
           await adminClient.auth.admin.deleteUser(u.id);
@@ -409,16 +435,22 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
   test('14. Prove: join_workspace rate limiting and identical errors', async (t) => {
     if (!SERVICE_ROLE_KEY) return t.skip('Requires live test environment credentials');
 
-    const { error: err1 } = await clients.outsider.rpc('join_workspace', { code: 'INVALID-CODE-999' });
-    assert.ok(err1?.message?.includes('Invalid workspace code.'));
+    // join_workspace now returns {ok:false, error:'...'} on failures instead of throwing
+    const { data: d1, error: err1 } = await clients.outsider.rpc('join_workspace', { code: 'INVALID-CODE-999' });
+    assert.equal(err1, null, 'RPC should not throw on invalid code');
+    assert.equal(d1?.ok, false, 'Should return ok:false for invalid code');
+    assert.ok(d1?.error?.includes('Invalid workspace code.'));
 
     let rateLimited = false;
     for (let i = 0; i < 11; i++) {
-      const { error } = await clients.outsider.rpc('join_workspace', { code: `FAKE-${i}` });
+      const { data, error } = await clients.outsider.rpc('join_workspace', { code: `FAKE-${i}` });
+      // Rate limit exceeded still RAISE EXCEPTIONs (returns as error)
       if (error?.message?.includes('Too many join attempts')) {
         rateLimited = true;
         break;
       }
+      // Failures before rate limit return as data with ok:false
+      if (data?.ok === false) continue;
     }
     assert.ok(rateLimited, 'User must be rate limited after 10 join attempts');
   });
@@ -537,11 +569,19 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       .eq('id', wsWithWeakCode.id);
     assert.ok(directUpdateErr !== null, 'Direct update to join_code must be rejected by trigger');
 
-    // 3. Contributor/outsider calling regenerate_join_code fails
-    const { error: contributorRegenErr } = await clients.studentA.rpc('regenerate_join_code', {
+    // 3. Contributor/outsider calling regenerate_join_code returns failure JSON
+    const { data: contributorRegenData, error: contributorRegenErr } = await clients.studentA.rpc('regenerate_join_code', {
       workspace_id: wsWithWeakCode.id,
     });
-    assert.ok(contributorRegenErr !== null, 'Contributor cannot regenerate join code');
+    // regenerate_join_code now returns JSON text on permission denied
+    if (contributorRegenErr) {
+      assert.ok(contributorRegenErr.message?.includes('Permission denied'), 'Contributor regeneration should be denied');
+    } else {
+      // Parse the JSON response
+      const parsed = typeof contributorRegenData === 'string' ? JSON.parse(contributorRegenData) : contributorRegenData;
+      assert.equal(parsed.ok, false, 'Contributor regeneration should return ok:false');
+      assert.ok(parsed.error?.includes('Permission denied'), 'Contributor must be denied regeneration');
+    }
 
     // 4. Owner calling regenerate_join_code succeeds
     const { data: newCode, error: ownerRegenErr } = await clients.owner.rpc('regenerate_join_code', {

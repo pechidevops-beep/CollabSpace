@@ -51,9 +51,33 @@ const adminClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
+// Additional safety guard: refuse unless public.__test_project_marker exists.
+// This prevents accidental execution against any real project that lacks the marker.
+// See supabase/reset_test.sql for how to create this marker on your TEST project.
+async function checkTestMarker() {
+  const { error } = await adminClient.rpc('__test_project_marker_check').catch(() => ({ error: { message: 'RPC not found' } }));
+  // Fallback: check if the table exists
+  const { data, error: tableErr } = await adminClient
+    .from('__test_project_marker')
+    .select('*')
+    .limit(1);
+  if (tableErr && tableErr.code !== 'PGRST116') {
+    // PGRST116 = "The result contains 0 rows" — table exists but empty, which is fine
+    if (tableErr.message?.includes('does not exist') || tableErr.code === '42P01' || tableErr.code === 'PGRST204') {
+      console.error(`\x1b[31m[SAFETY ABORT]\x1b[0m public.__test_project_marker table does not exist on ${SUPABASE_URL}.`);
+      console.error('This safety guard ensures the rehearsal seed only runs on a properly marked TEST project.');
+      console.error('To create the marker: CREATE TABLE IF NOT EXISTS public.__test_project_marker (created_at timestamptz default now());');
+      process.exit(1);
+    }
+  }
+}
+
 async function main() {
   console.log(`\x1b[34m[INFO]\x1b[0m Connecting to Supabase at: ${SUPABASE_URL}`);
   console.log('\x1b[34m[INFO]\x1b[0m Seeding pre-migration rehearsal data using service role...\n');
+
+  // Safety: refuse unless __test_project_marker table exists
+  await checkTestMarker();
 
   const timestamp = Date.now();
   const users = {};
