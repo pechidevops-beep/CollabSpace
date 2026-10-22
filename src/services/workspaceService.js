@@ -130,16 +130,23 @@ export async function joinWorkspace({ userId, codeOrId }) {
     if (error.message?.includes('Too many join attempts')) {
       throw new Error('Too many join attempts. Please wait 10 minutes and try again.');
     }
-    if (error.message?.includes('Invalid workspace code')) {
+    throw new Error(error.message || 'Failed to join workspace.');
+  }
+
+  // The RPC now returns {ok:false, error:'...'} on failure paths instead of
+  // raising an exception, so that the join_attempts INSERT is committed.
+  if (data && data.ok === false) {
+    const msg = data.error || 'Failed to join workspace.';
+    if (msg.includes('Invalid workspace code')) {
       throw new Error('Invalid workspace code. Please verify the code and try again.');
     }
-    if (error.message?.includes('already a member')) {
+    if (msg.includes('already a member')) {
       throw new Error('You are already a member of this workspace.');
     }
-    if (error.message?.includes('owner of this workspace')) {
+    if (msg.includes('owner of this workspace')) {
       throw new Error('You are already the owner of this workspace.');
     }
-    throw new Error(error.message || 'Failed to join workspace.');
+    throw new Error(msg);
   }
 
   return {
@@ -178,11 +185,28 @@ export async function regenerateJoinCode(workspaceId) {
     if (error.message?.includes('Too many join code requests')) {
       throw new Error('Too many join code requests. Please wait a few minutes and try again.');
     }
-    if (error.message?.includes('Permission denied')) {
-      throw new Error('Permission denied. Only owners and admins can regenerate join codes.');
-    }
     throw new Error(error.message || 'Failed to regenerate join code.');
   }
+
+  // The RPC may return a JSON string on failure (permission denied) instead of
+  // raising, so that the join_attempts INSERT is committed.
+  if (typeof data === 'string') {
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed.ok === false) {
+        if (parsed.error?.includes('Permission denied')) {
+          throw new Error('Permission denied. Only owners and admins can regenerate join codes.');
+        }
+        throw new Error(parsed.error || 'Failed to regenerate join code.');
+      }
+    } catch (e) {
+      // If it's not JSON, it's the actual join code string — fall through
+      if (e.message.includes('Permission denied') || e.message.includes('Failed to regenerate')) {
+        throw e;
+      }
+    }
+  }
+
   return data;
 }
 
