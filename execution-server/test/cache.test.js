@@ -249,7 +249,7 @@ test('cache: containsNonDeterministicApi detects Python and Java random/time/UUI
     }
 });
 
-test('cache: noCache, assignment/grading endpoints/context, and random/time source bypass cache', async () => {
+test('cache: noCache and random/time source bypass cache, and assignment/grading endpoints are 404', async () => {
     const { resetRateLimiter } = require('../src/middleware/rateLimiter');
     resetRateLimiter();
     resetExecutionCache();
@@ -288,21 +288,19 @@ test('cache: noCache, assignment/grading endpoints/context, and random/time sour
     assert.strictEqual(noCacheRes.headers['x-cache'], 'BYPASS');
     assert.strictEqual(noCacheRes.body.cached, false);
 
-    // 2. grading / assignment context & routes bypass pre-seeded cache
-    for (const reqCfg of [
-        { url: '/api/run', body: { ...detBody, context: 'grading' } },
-        { url: '/api/run', body: { ...detBody, assignmentId: 'assign-1' } },
-        { url: '/api/assignments/a1/run', body: detBody },
-        { url: '/api/grading/run', body: detBody },
+    // 2. Removed public assignment/grading execution routes return 404
+    for (const removedUrl of [
+        '/api/assignments/run',
+        '/api/assignments/a1/run',
+        '/api/grading/run',
     ]) {
         const res = await makeRequest(app, {
             method: 'POST',
-            url: reqCfg.url,
+            url: removedUrl,
             headers: { Authorization: `Bearer ${token}` },
-            body: reqCfg.body,
+            body: detBody,
         });
-        assert.strictEqual(res.headers['x-cache'], 'BYPASS', `Expected BYPASS for ${reqCfg.url}`);
-        assert.strictEqual(res.body.cached, false);
+        assert.strictEqual(res.status, 404, `Expected 404 for removed route ${removedUrl}`);
     }
 
     // 3. Random / time API in source bypasses cache even if seeded

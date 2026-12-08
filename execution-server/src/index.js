@@ -208,9 +208,6 @@ app.get('/api/runtimes', (req, res) => {
     res.json(buildRuntimesPayload());
 });
 app.use('/api/run', runRouter);
-app.use('/api/assignments/run', runRouter);
-app.use('/api/assignments/:assignmentId/run', runRouter);
-app.use('/api/grading/run', runRouter);
 
 // Fallback 404 handler for unknown routes
 app.use((req, res) => {

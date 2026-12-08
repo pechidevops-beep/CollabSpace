@@ -45,18 +45,14 @@ export function isProjectLanguage(fileNameOrLang) {
  * @param {string} [params.stdin]
  * @param {string} [params.entryFile] - Active file path to prioritize as entry point
  * @param {boolean} [params.noCache=false] - Skip result cache and force a fresh sandbox run
- * @param {string} [params.context] - Execution context (e.g., 'assignment', 'grading')
  * @returns {Promise<{stdout, stderr, exitCode, executionTime, language, version, cached, cacheStatus}>}
  */
-export async function executeProject({ language, files, stdin, entryFile, noCache = false, context }) {
+export async function executeProject({ language, files, stdin, entryFile, noCache = false }) {
     const lang = language.toLowerCase().replace(/^py$/, 'python');
 
     const headers = { 'Content-Type': 'application/json' };
     if (noCache) {
         headers['X-Bypass-Cache'] = 'true';
-    }
-    if (context) {
-        headers['X-Execution-Context'] = context;
     }
     try {
         const { data: { session } } = await supabase.auth.getSession();
@@ -78,7 +74,6 @@ export async function executeProject({ language, files, stdin, entryFile, noCach
                 stdin: stdin || undefined,
                 entryFile: entryFile || undefined,
                 noCache: noCache || undefined,
-                context: context || undefined,
             }),
         });
     } catch (err) {

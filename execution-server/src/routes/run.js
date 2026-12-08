@@ -116,20 +116,13 @@ router.post('/', rateLimiter, async (req, res) => {
     }
 
     // ── Deterministic Execution Cache Check (bypasses Docker & concurrency queue on hit) ──
-    const executionContext = String(
-        req.body?.context || req.headers['x-execution-context'] || ''
-    ).trim().toLowerCase();
-    const isAssignmentOrGrading =
-        ['assignment', 'grading', 'assessment'].includes(executionContext) ||
-        Boolean(req.body?.assignmentId || req.body?.grading) ||
-        /(?:assignment|grading)/i.test(String(req.originalUrl || ''));
     const noCacheRequested =
         req.body?.noCache === true ||
         String(req.body?.noCache || '').toLowerCase() === 'true' ||
         String(req.headers['cache-control'] || '').toLowerCase().includes('no-cache') ||
         String(req.headers['x-bypass-cache'] || '').toLowerCase() === 'true';
     const hasNonDeterministicCode = containsNonDeterministicApi(files);
-    const bypassCache = isAssignmentOrGrading || noCacheRequested || hasNonDeterministicCode;
+    const bypassCache = noCacheRequested || hasNonDeterministicCode;
 
     const cacheKey = buildExecutionCacheKey({ language: lang, files, stdin, entryFile });
     if (!bypassCache) {
