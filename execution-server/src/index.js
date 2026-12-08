@@ -85,6 +85,22 @@ function validateServerEnvironment() {
                 }
             }
         }
+
+        const redisUrl = process.env.REDIS_URL;
+        if (redisUrl) {
+            let parsedRedis;
+            try {
+                parsedRedis = new URL(redisUrl);
+            } catch {
+                throw new Error('FATAL: Insecure configuration: REDIS_URL is not a valid URL.');
+            }
+            if (!parsedRedis.password) {
+                throw new Error('FATAL: Insecure configuration: REDIS_URL must include a password outside development/test.');
+            }
+            if (parsedRedis.password === 'collabspace-dev-redis-change-me') {
+                throw new Error('FATAL: Insecure configuration: REDIS_URL cannot use the default dev password outside development/test.');
+            }
+        }
     }
 }
 
