@@ -112,6 +112,9 @@ services:
       DOCKER_SOCKET_PATH: /var/run/docker.sock
       ALLOWED_IMAGES: collabspace-java,collabspace-java:latest,collabspace-python,collabspace-python:latest
       ALLOWED_SANDBOX_VOLUME: collabspace-sandbox
+      MAX_MEMORY_BYTES: 536870912
+      MAX_NANO_CPUS: 1000000000
+      MAX_PIDS_LIMIT: 64
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     read_only: true

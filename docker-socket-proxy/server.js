@@ -17,7 +17,163 @@ const ALLOWED_IMAGES = new Set(
 );
 
 const ALLOWED_SANDBOX_VOLUME = (process.env.ALLOWED_SANDBOX_VOLUME || 'collabspace-sandbox').trim();
-const ALLOW_HOST_BIND_MOUNTS = process.env.ALLOW_HOST_BIND_MOUNTS === 'true';
+const MAX_MEMORY_BYTES = parseInt(process.env.MAX_MEMORY_BYTES || String(512 * 1024 * 1024), 10);
+const MAX_NANO_CPUS = parseInt(process.env.MAX_NANO_CPUS || '1000000000', 10);
+const MAX_PIDS_LIMIT = parseInt(process.env.MAX_PIDS_LIMIT || '64', 10);
+
+// Default-deny allowlist of HostConfig keys emitted by hardened `docker run`.
+// Every key present on HostConfig outside this set is rejected with 403.
+const ALLOWED_HOST_CONFIG_KEYS = new Set([
+    'AutoRemove',
+    'Binds',
+    'BlkioDeviceReadBps',
+    'BlkioDeviceReadIOps',
+    'BlkioDeviceWriteBps',
+    'BlkioDeviceWriteIOps',
+    'BlkioWeight',
+    'BlkioWeightDevice',
+    'CapAdd',
+    'CapDrop',
+    'Cgroup',
+    'CgroupParent',
+    'CgroupnsMode',
+    'ConsoleSize',
+    'ContainerIDFile',
+    'CpuCount',
+    'CpuPercent',
+    'CpuPeriod',
+    'CpuQuota',
+    'CpuRealtimePeriod',
+    'CpuRealtimeRuntime',
+    'CpuShares',
+    'CpusetCpus',
+    'CpusetMems',
+    'DeviceCgroupRules',
+    'DeviceRequests',
+    'Devices',
+    'Dns',
+    'DnsOptions',
+    'DnsSearch',
+    'ExtraHosts',
+    'GroupAdd',
+    'IOMaximumBandwidth',
+    'IOMaximumIOps',
+    'IpcMode',
+    'Isolation',
+    'Links',
+    'LogConfig',
+    'MaskedPaths',
+    'Memory',
+    'MemoryReservation',
+    'MemorySwap',
+    'MemorySwappiness',
+    'Mounts',
+    'NanoCpus',
+    'NetworkMode',
+    'OomKillDisable',
+    'OomScoreAdj',
+    'PidMode',
+    'PidsLimit',
+    'PortBindings',
+    'Privileged',
+    'PublishAllPorts',
+    'ReadonlyPaths',
+    'ReadonlyRootfs',
+    'RestartPolicy',
+    'SecurityOpt',
+    'ShmSize',
+    'Sysctls',
+    'Tmpfs',
+    'UTSMode',
+    'Ulimits',
+    'UsernsMode',
+    'VolumeDriver',
+    'VolumesFrom',
+]);
+
+const MUST_BE_EMPTY_COLLECTION_KEYS = [
+    'Binds',
+    'CapAdd',
+    'Devices',
+    'DeviceCgroupRules',
+    'DeviceRequests',
+    'Sysctls',
+    'ExtraHosts',
+    'GroupAdd',
+    'VolumesFrom',
+    'Links',
+    'Dns',
+    'DnsOptions',
+    'DnsSearch',
+    'PortBindings',
+    'BlkioWeightDevice',
+    'BlkioDeviceReadBps',
+    'BlkioDeviceWriteBps',
+    'BlkioDeviceReadIOps',
+    'BlkioDeviceWriteIOps',
+    'MaskedPaths',
+    'ReadonlyPaths',
+];
+
+const MUST_BE_EMPTY_STRING_KEYS = [
+    'ContainerIDFile',
+    'VolumeDriver',
+    'UsernsMode',
+    'PidMode',
+    'IpcMode',
+    'UTSMode',
+    'Cgroup',
+    'CgroupParent',
+    'Isolation',
+    'CpusetCpus',
+    'CpusetMems',
+];
+
+const MUST_BE_ZERO_KEYS = [
+    'ShmSize',
+    'CpuShares',
+    'MemoryReservation',
+    'CpuPeriod',
+    'CpuQuota',
+    'CpuRealtimePeriod',
+    'CpuRealtimeRuntime',
+    'CpuCount',
+    'CpuPercent',
+    'BlkioWeight',
+    'OomScoreAdj',
+    'IOMaximumIOps',
+    'IOMaximumBandwidth',
+];
+
+const ALLOWED_SECURITY_OPTS = new Set([
+    'no-new-privileges',
+    'no-new-privileges:true',
+    'no-new-privileges=true',
+]);
+
+function isEmptyCollection(val) {
+    if (val === undefined || val === null) return true;
+    if (Array.isArray(val)) return val.length === 0;
+    if (typeof val === 'object') return Object.keys(val).length === 0;
+    return false;
+}
+
+function validateNonRootUser(userVal) {
+    if (typeof userVal !== 'string') return 'Container User must be a non-root user string';
+    const trimmed = userVal.trim();
+    if (!trimmed) return 'Container User is required and must be non-root';
+    if (!/^[a-zA-Z0-9_.-]+(?::[a-zA-Z0-9_.-]+)?$/.test(trimmed)) {
+        return `Invalid container User format "${trimmed}"`;
+    }
+    const [uid, gid] = trimmed.split(':');
+    if (uid === '0' || uid.toLowerCase() === 'root') {
+        return `Root user "${trimmed}" is forbidden`;
+    }
+    if (gid !== undefined && (gid === '0' || gid.toLowerCase() === 'root')) {
+        return `Root group in User "${trimmed}" is forbidden`;
+    }
+    return null;
+}
 
 const CONTAINER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 const VERSION_PREFIX_RE = /^\/v\d+\.\d+(?=\/)/;
@@ -142,10 +298,9 @@ function verifyCollabspaceContainer(containerId, cfg = {}) {
 }
 
 /**
- * Validates POST /containers/create payload against CollabSpace sandbox policy.
- * Rejects unlabelled containers, unapproved images, host bind mounts, host namespaces, and privileges.
+ * Validates POST /containers/create payload against CollabSpace default-deny sandbox policy.
  */
-function validateContainerCreate(bodyObj, queryName) {
+function validateContainerCreate(bodyObj, queryName, cfg = {}) {
     if (!bodyObj || typeof bodyObj !== 'object' || Array.isArray(bodyObj)) {
         return 'Container create payload must be a JSON object';
     }
@@ -154,69 +309,175 @@ function validateContainerCreate(bodyObj, queryName) {
         return 'Container name must start with collabspace-';
     }
 
+    const userErr = validateNonRootUser(bodyObj.User);
+    if (userErr) return userErr;
+
     const labels = bodyObj.Labels || {};
     if (labels.collabspace !== 'true') {
         return 'Container must include label collabspace=true';
     }
 
-    if (!bodyObj.Image || !ALLOWED_IMAGES.has(bodyObj.Image)) {
+    const rawRunId = typeof labels['collabspace.runId'] === 'string' ? labels['collabspace.runId'] : '';
+    if (!/^[a-zA-Z0-9-]{2,64}(?:-compile)?$/.test(rawRunId)) {
+        return 'Container must include a valid collabspace.runId label';
+    }
+    const baseRunRoot = `collabspace-${rawRunId.replace(/-compile$/, '')}`;
+
+    const allowedImages = cfg.allowedImages || ALLOWED_IMAGES;
+    if (!bodyObj.Image || !allowedImages.has(bodyObj.Image)) {
         return `Image "${bodyObj.Image || ''}" is not in the CollabSpace sandbox allowlist`;
     }
 
-    const hc = bodyObj.HostConfig || {};
-    if (hc.Privileged === true) {
-        return 'Privileged containers are forbidden';
+    const hc = bodyObj.HostConfig;
+    if (!hc || typeof hc !== 'object' || Array.isArray(hc)) {
+        return 'HostConfig object is required';
     }
 
-    if (hc.NetworkMode !== 'none') {
-        return 'HostConfig.NetworkMode must be "none"';
-    }
-
-    if (hc.ReadonlyRootfs !== true) {
-        return 'HostConfig.ReadonlyRootfs must be true';
-    }
-
-    const securityOpts = Array.isArray(hc.SecurityOpt) ? hc.SecurityOpt : [];
-    const hasNoNewPrivs = securityOpts.some(
-        (opt) => opt === 'no-new-privileges' || opt === 'no-new-privileges:true'
-    );
-    if (!hasNoNewPrivs) {
-        return 'HostConfig.SecurityOpt must enable no-new-privileges';
-    }
-
-    const capDrop = Array.isArray(hc.CapDrop) ? hc.CapDrop : [];
-    if (!capDrop.includes('ALL')) {
-        return 'HostConfig.CapDrop must include "ALL"';
-    }
-
-    if (Array.isArray(hc.CapAdd) && hc.CapAdd.length > 0) {
-        return 'HostConfig.CapAdd is forbidden';
-    }
-
-    for (const nsKey of ['PidMode', 'IpcMode', 'UsernsMode', 'UTSMode', 'CgroupnsMode']) {
-        if (hc[nsKey] && hc[nsKey] === 'host') {
-            return `HostConfig.${nsKey}="host" is forbidden`;
+    // 1. Default-deny: reject every unallowlisted HostConfig key
+    for (const key of Object.keys(hc)) {
+        if (!ALLOWED_HOST_CONFIG_KEYS.has(key)) {
+            return `HostConfig.${key} is not in the default-deny allowlist`;
         }
     }
 
-    if (Array.isArray(hc.Binds) && hc.Binds.length > 0 && !ALLOW_HOST_BIND_MOUNTS) {
-        return 'HostConfig.Binds host path mounts are forbidden by socket proxy; use named volume mounts';
+    // 2. Empty collections / dangerous capabilities, devices, sysctls, extrahosts
+    for (const key of MUST_BE_EMPTY_COLLECTION_KEYS) {
+        if (!isEmptyCollection(hc[key])) {
+            return `HostConfig.${key} is forbidden`;
+        }
     }
 
-    if (Array.isArray(hc.Mounts)) {
-        for (const m of hc.Mounts) {
-            if (!m || typeof m !== 'object') return 'Malformed HostConfig.Mounts entry';
-            if (m.Type === 'bind') {
-                if (!ALLOW_HOST_BIND_MOUNTS) {
-                    return 'Bind mounts are forbidden by socket proxy; configure SANDBOX_VOLUME';
-                }
-            } else if (m.Type === 'volume') {
-                if (ALLOWED_SANDBOX_VOLUME && m.Source !== ALLOWED_SANDBOX_VOLUME) {
-                    return `Volume mount "${m.Source}" is not permitted (expected "${ALLOWED_SANDBOX_VOLUME}")`;
-                }
-            } else if (m.Type !== 'tmpfs') {
-                return `Mount type "${m.Type}" is not permitted`;
+    // 3. Empty string namespace / cgroup fields
+    for (const key of MUST_BE_EMPTY_STRING_KEYS) {
+        if (hc[key] !== undefined && hc[key] !== null && hc[key] !== '') {
+            return `HostConfig.${key} is forbidden`;
+        }
+    }
+    if (hc.CgroupnsMode !== undefined && hc.CgroupnsMode !== null && hc.CgroupnsMode !== '' && hc.CgroupnsMode !== 'private') {
+        return 'HostConfig.CgroupnsMode must be empty or private';
+    }
+
+    // 4. Boolean flags that must never be true
+    if (hc.Privileged === true) return 'HostConfig.Privileged=true is forbidden';
+    if (hc.PublishAllPorts === true) return 'HostConfig.PublishAllPorts=true is forbidden';
+    if (hc.OomKillDisable === true) return 'HostConfig.OomKillDisable=true is forbidden';
+
+    // 5. Numeric resource knobs that must remain zero/unset
+    for (const key of MUST_BE_ZERO_KEYS) {
+        if (hc[key] !== undefined && hc[key] !== null && hc[key] !== 0) {
+            return `HostConfig.${key} cannot be set`;
+        }
+    }
+    if (hc.MemorySwappiness !== undefined && hc.MemorySwappiness !== null && hc.MemorySwappiness !== -1 && hc.MemorySwappiness !== 0) {
+        return 'HostConfig.MemorySwappiness cannot be customized';
+    }
+    if (hc.ConsoleSize !== undefined && hc.ConsoleSize !== null) {
+        if (!Array.isArray(hc.ConsoleSize) || hc.ConsoleSize.some((n) => n !== 0)) {
+            return 'HostConfig.ConsoleSize must be unset or [0, 0]';
+        }
+    }
+    if (hc.RestartPolicy !== undefined && hc.RestartPolicy !== null) {
+        const rp = hc.RestartPolicy;
+        if ((rp.Name && rp.Name !== 'no') || (rp.MaximumRetryCount && rp.MaximumRetryCount !== 0)) {
+            return 'HostConfig.RestartPolicy must be disabled ("no")';
+        }
+    }
+    if (hc.LogConfig !== undefined && hc.LogConfig !== null) {
+        const lc = hc.LogConfig;
+        if ((lc.Type && lc.Type !== '') || (lc.Config && Object.keys(lc.Config).length > 0)) {
+            return 'HostConfig.LogConfig cannot be customized';
+        }
+    }
+
+    // 6. Mandatory runtime hardening
+    if (hc.NetworkMode !== 'none') return 'HostConfig.NetworkMode must be "none"';
+    if (hc.ReadonlyRootfs !== true) return 'HostConfig.ReadonlyRootfs must be true';
+
+    const capDrop = Array.isArray(hc.CapDrop) ? hc.CapDrop : [];
+    if (!capDrop.includes('ALL') || capDrop.some((c) => c !== 'ALL')) {
+        return 'HostConfig.CapDrop must contain only "ALL"';
+    }
+
+    const securityOpts = Array.isArray(hc.SecurityOpt) ? hc.SecurityOpt : [];
+    if (securityOpts.length === 0) {
+        return 'HostConfig.SecurityOpt must enable no-new-privileges';
+    }
+    for (const opt of securityOpts) {
+        if (typeof opt !== 'string') {
+            return 'HostConfig.SecurityOpt entries must be strings';
+        }
+        const lower = opt.trim().toLowerCase();
+        if (/(^|[:=])unconfined$/.test(lower) || /^label[:=]disable$/.test(lower)) {
+            return `Insecure SecurityOpt "${opt}" is forbidden`;
+        }
+        if (!ALLOWED_SECURITY_OPTS.has(lower)) {
+            return `SecurityOpt "${opt}" is not allowlisted`;
+        }
+    }
+
+    // 7. Strict upper bounds on Memory, MemorySwap, NanoCpus, PidsLimit
+    const maxMem = cfg.maxMemoryBytes ?? MAX_MEMORY_BYTES;
+    const maxNanoCpus = cfg.maxNanoCpus ?? MAX_NANO_CPUS;
+    const maxPids = cfg.maxPidsLimit ?? MAX_PIDS_LIMIT;
+
+    if (!Number.isInteger(hc.Memory) || hc.Memory <= 0 || hc.Memory > maxMem) {
+        return `HostConfig.Memory must be between 1 and ${maxMem} bytes`;
+    }
+    if (!Number.isInteger(hc.MemorySwap) || hc.MemorySwap <= 0 || hc.MemorySwap > maxMem || hc.MemorySwap > hc.Memory) {
+        return `HostConfig.MemorySwap must disable swap expansion (1..${hc.Memory} bytes)`;
+    }
+    if (!Number.isInteger(hc.NanoCpus) || hc.NanoCpus <= 0 || hc.NanoCpus > maxNanoCpus) {
+        return `HostConfig.NanoCpus must be between 1 and ${maxNanoCpus}`;
+    }
+    if (!Number.isInteger(hc.PidsLimit) || hc.PidsLimit <= 0 || hc.PidsLimit > maxPids) {
+        return `HostConfig.PidsLimit must be between 1 and ${maxPids}`;
+    }
+
+    // 8. Tmpfs restricted strictly to /tmp
+    if (hc.Tmpfs !== undefined && hc.Tmpfs !== null) {
+        if (typeof hc.Tmpfs !== 'object' || Array.isArray(hc.Tmpfs)) {
+            return 'HostConfig.Tmpfs must be an object';
+        }
+        for (const [mountPath, opts] of Object.entries(hc.Tmpfs)) {
+            if (mountPath !== '/tmp') {
+                return `HostConfig.Tmpfs path "${mountPath}" is forbidden (only /tmp allowed)`;
             }
+            if (typeof opts !== 'string' || !opts.includes('nosuid') || !opts.includes('nodev')) {
+                return 'HostConfig.Tmpfs /tmp must include nosuid,nodev';
+            }
+        }
+    }
+
+    // 9. Mounts: named sandbox volume only, Subpath strictly confined to this run's directory
+    const allowedVolume = cfg.allowedSandboxVolume ?? ALLOWED_SANDBOX_VOLUME;
+    if (!Array.isArray(hc.Mounts) || hc.Mounts.length === 0) {
+        return 'HostConfig.Mounts must specify scoped sandbox volume mount';
+    }
+    for (const m of hc.Mounts) {
+        if (!m || typeof m !== 'object') return 'Malformed HostConfig.Mounts entry';
+        if (m.Type !== 'volume') {
+            return `Mount type "${m.Type}" is forbidden (only scoped volume mounts permitted)`;
+        }
+        if (m.Source !== allowedVolume) {
+            return `Volume mount "${m.Source}" is not permitted (expected "${allowedVolume}")`;
+        }
+        if (m.Target !== '/app' && m.Target !== '/out') {
+            return `Volume mount target "${m.Target}" is forbidden`;
+        }
+        if (m.Target === '/app' && m.ReadOnly !== true) {
+            return '/app mount must be ReadOnly';
+        }
+
+        const subpath = m.VolumeOptions?.Subpath;
+        if (typeof subpath !== 'string' || subpath.length === 0) {
+            return 'VolumeOptions.Subpath is required and cannot be empty';
+        }
+        if (subpath.includes('\0') || subpath.includes('\\') || subpath.startsWith('/') || subpath.split('/').includes('..')) {
+            return `Unsafe VolumeOptions.Subpath "${subpath}"`;
+        }
+        const expectedSubpath = m.Target === '/out' ? `${baseRunRoot}/.collabspace_out` : baseRunRoot;
+        if (subpath !== expectedSubpath) {
+            return `VolumeOptions.Subpath "${subpath}" escapes run directory "${expectedSubpath}"`;
         }
     }
 
@@ -334,7 +595,7 @@ function createSocketProxyServer(cfg = {}) {
                     return sendJson(res, 400, { message: 'Invalid JSON in container create body' });
                 }
 
-                const violation = validateContainerCreate(parsedBody, parsed.query?.name);
+                const violation = validateContainerCreate(parsedBody, parsed.query?.name, cfg);
                 if (violation) {
                     return sendJson(res, 403, { message: `Forbidden by socket proxy: ${violation}` });
                 }
