@@ -30,8 +30,8 @@ test('dockerSandbox: verifies all hardened Docker flags and ulimits are present'
     );
 
     // 3. Memory limit and swap lock
-    assert.ok(args.includes('--memory=128m'), 'Must enforce --memory');
-    assert.ok(args.includes('--memory-swap=128m'), '--memory-swap must equal --memory to prevent swap');
+    assert.ok(args.includes('--memory=384m'), 'Must enforce --memory');
+    assert.ok(args.includes('--memory-swap=384m'), '--memory-swap must equal --memory to prevent swap');
 
     // 4. Thread / process limit (anti fork-bomb)
     assert.ok(args.includes('--pids-limit=64'), 'Must enforce --pids-limit');

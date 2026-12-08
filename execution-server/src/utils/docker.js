@@ -4,11 +4,11 @@ const { v4: uuidv4 } = require('uuid');
 const { killContainer, registerInFlight, unregisterInFlight } = require('./reaper');
 
 const COMPILE_TIMEOUT_MS = parseInt(process.env.COMPILE_TIMEOUT_MS || '15000', 10);
-const RUN_TIMEOUT_MS = parseInt(process.env.RUN_TIMEOUT_MS || '10000', 10);
+const RUN_TIMEOUT_MS = parseInt(process.env.RUN_TIMEOUT_MS || '15000', 10);
 
 const JAVA_MEMORY_LIMIT = process.env.JAVA_MEMORY_LIMIT || '512m';
-const PYTHON_MEMORY_LIMIT = process.env.PYTHON_MEMORY_LIMIT || '128m';
-const CPU_LIMIT = process.env.CPU_LIMIT || '0.5';
+const PYTHON_MEMORY_LIMIT = process.env.PYTHON_MEMORY_LIMIT || '384m';
+const CPU_LIMIT = process.env.CPU_LIMIT || '1.0';
 const PIDS_LIMIT = process.env.PIDS_LIMIT || '64';
 const CONTAINER_USER = process.env.CONTAINER_USER || 'sandbox';
 
@@ -33,6 +33,16 @@ function buildDockerArgs({ image, tempDir, command, containerName, runId, option
 
     // Normalize path for Docker on Windows (Linux containers expect /c/... style)
     const normalizedDir = tempDir.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '/$1');
+    const sandboxVolume = process.env.SANDBOX_VOLUME;
+    const sandboxTmpDir = (process.env.SANDBOX_TMP_DIR || '').replace(/\\/g, '/').replace(/\/+$/, '');
+
+    let appMountFlags;
+    if (sandboxVolume && sandboxTmpDir && normalizedDir.startsWith(`${sandboxTmpDir}/`)) {
+        const subpath = normalizedDir.slice(sandboxTmpDir.length + 1);
+        appMountFlags = ['--mount', `type=volume,source=${sandboxVolume},target=/app,volume-subpath=${subpath},readonly`];
+    } else {
+        appMountFlags = ['-v', `${normalizedDir}:/app:ro`];
+    }
 
     const dockerArgs = [
         'run',
@@ -52,14 +62,18 @@ function buildDockerArgs({ image, tempDir, command, containerName, runId, option
         '--network=none',                           // Completely disable networking
         '--ulimit', 'nofile=256:512',               // Open file descriptors limit
         '--ulimit', 'fsize=10485760',               // Max file size limit (10 MB)
-        '-v', `${normalizedDir}:/app:ro`,           // Mount source files as read-only (:ro)
+        ...appMountFlags,                           // Mount source files as read-only (:ro)
         '--workdir', '/app',
     ];
 
     // Extra volume mounts if specified (e.g., compiled /out directory)
     if (Array.isArray(options.extraMounts)) {
         for (const mount of options.extraMounts) {
-            dockerArgs.push('-v', mount);
+            if (typeof mount === 'string' && mount.startsWith('--mount=')) {
+                dockerArgs.push('--mount', mount.slice('--mount='.length));
+            } else {
+                dockerArgs.push('-v', mount);
+            }
         }
     }
 
@@ -173,9 +187,11 @@ function dockerRun(image, tempDir, command, options = {}) {
                     outputTruncated = true;
                     const remaining = Math.max(0, MAX_OUTPUT_BYTES - currentTotal);
                     const slice = chunk.slice(0, remaining).toString('utf8');
-                    if (isStderr) stderr += slice;
-                    else stdout += slice;
-                    stdout += '\n[Output truncated: exceeded 256 KB limit]';
+                    if (isStderr) {
+                        stderr += slice + '\n[Output truncated: exceeded 256 KB limit]';
+                    } else {
+                        stdout += slice + '\n[Output truncated: exceeded 256 KB limit]';
+                    }
                 }
             } else {
                 if (isStderr) stderr += chunk.toString('utf8');
@@ -197,10 +213,17 @@ function dockerRun(image, tempDir, command, options = {}) {
             }
         }, timeoutMs);
 
+        let settled = false;
         async function cleanupAndResolve(finalStatus, exitCode) {
+            if (settled) return;
+            settled = true;
             clearTimeout(timer);
             unregisterInFlight(containerName);
-            await killContainer(containerName).catch(() => {});
+            // Only invoke `docker rm -f` when the container may still be running/orphaned;
+            // normal exits are removed automatically by `--rm`.
+            if (killed || exitCode !== 0) {
+                await killContainer(containerName).catch(() => {});
+            }
             const executionTime = Date.now() - startTime;
 
             resolve({
@@ -237,6 +260,9 @@ function dockerRun(image, tempDir, command, options = {}) {
         });
 
         proc.on('error', (err) => {
+            if (!stderr && err?.message) {
+                stderr = `Failed to invoke docker: ${err.message}`;
+            }
             cleanupAndResolve(
                 'error',
                 1
@@ -245,9 +271,38 @@ function dockerRun(image, tempDir, command, options = {}) {
     });
 }
 
+let cachedDockerStatus = { available: null, checkedAt: 0 };
+
+function checkDockerAvailable() {
+    const now = Date.now();
+    if (cachedDockerStatus.available !== null && now - cachedDockerStatus.checkedAt < 5000) {
+        return Promise.resolve(cachedDockerStatus.available);
+    }
+    return new Promise((resolve) => {
+        const proc = spawn('docker', ['info', '--format', '{{.ServerVersion}}']);
+        const timer = setTimeout(() => {
+            proc.kill('SIGKILL');
+            cachedDockerStatus = { available: false, checkedAt: Date.now() };
+            resolve(false);
+        }, 2500);
+        proc.on('close', (code) => {
+            clearTimeout(timer);
+            const ok = code === 0;
+            cachedDockerStatus = { available: ok, checkedAt: Date.now() };
+            resolve(ok);
+        });
+        proc.on('error', () => {
+            clearTimeout(timer);
+            cachedDockerStatus = { available: false, checkedAt: Date.now() };
+            resolve(false);
+        });
+    });
+}
+
 module.exports = {
     dockerRun,
     buildDockerArgs,
+    checkDockerAvailable,
     COMPILE_TIMEOUT_MS,
     RUN_TIMEOUT_MS,
     JAVA_MEMORY_LIMIT,

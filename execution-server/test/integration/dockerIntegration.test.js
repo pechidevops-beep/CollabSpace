@@ -132,7 +132,7 @@ test('integration: bounded memory allocation (up to 512 MB) -> killed at limit',
     const runId = uuidv4();
     const tempDir = await createTempDir(runId);
     try {
-        // Python limit is 128 MB; try to allocate 512 MB
+        // Python limit is 384 MB; try to allocate 512 MB
         const files = [{
             path: 'main.py',
             content: `
