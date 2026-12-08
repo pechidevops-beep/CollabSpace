@@ -43,12 +43,21 @@ export function isProjectLanguage(fileNameOrLang) {
  * @param {string} params.language - "java" or "python"
  * @param {Array<{path: string, content: string}>} params.files - All project files with paths
  * @param {string} [params.stdin]
- * @returns {Promise<{stdout, stderr, exitCode, executionTime, language, version}>}
+ * @param {string} [params.entryFile] - Active file path to prioritize as entry point
+ * @param {boolean} [params.noCache=false] - Skip result cache and force a fresh sandbox run
+ * @param {string} [params.context] - Execution context (e.g., 'assignment', 'grading')
+ * @returns {Promise<{stdout, stderr, exitCode, executionTime, language, version, cached, cacheStatus}>}
  */
-export async function executeProject({ language, files, stdin }) {
+export async function executeProject({ language, files, stdin, entryFile, noCache = false, context }) {
     const lang = language.toLowerCase().replace(/^py$/, 'python');
 
     const headers = { 'Content-Type': 'application/json' };
+    if (noCache) {
+        headers['X-Bypass-Cache'] = 'true';
+    }
+    if (context) {
+        headers['X-Execution-Context'] = context;
+    }
     try {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.access_token) {
@@ -63,7 +72,14 @@ export async function executeProject({ language, files, stdin }) {
         res = await fetch(EXECUTION_SERVER_URL, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ language: lang, files, stdin: stdin || undefined }),
+            body: JSON.stringify({
+                language: lang,
+                files,
+                stdin: stdin || undefined,
+                entryFile: entryFile || undefined,
+                noCache: noCache || undefined,
+                context: context || undefined,
+            }),
         });
     } catch (err) {
         throw new Error(
@@ -73,12 +89,22 @@ export async function executeProject({ language, files, stdin }) {
 
     if (!res.ok) {
         const text = await res.text();
-        throw new Error(`Execution server error (${res.status}): ${text}`);
+        let errMessage = text;
+        try {
+            const parsed = JSON.parse(text);
+            errMessage = parsed.error || parsed.stderr || text;
+        } catch {
+            // keep raw text
+        }
+        throw new Error(`Execution server error (${res.status}): ${errMessage}`);
     }
 
     const result = await res.json();
+    const cacheStatus = res.headers.get('X-Cache') || (result.cached ? 'HIT' : 'MISS');
     return {
         ...result,
+        cached: Boolean(result.cached),
+        cacheStatus,
         language: lang.charAt(0).toUpperCase() + lang.slice(1),
         version: lang === 'java' ? 'OpenJDK 17' : 'Python 3.11',
     };

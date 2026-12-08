@@ -169,7 +169,7 @@ function buildRuntimesPayload() {
                 id: 'python',
                 name: 'Python',
                 version: 'Python 3.11',
-                memoryLimit: process.env.PYTHON_MEMORY_LIMIT || '128m',
+                memoryLimit: process.env.PYTHON_MEMORY_LIMIT || '384m',
                 runTimeoutMs: parseInt(process.env.RUN_TIMEOUT_MS || '10000', 10),
             },
         ],
@@ -208,6 +208,9 @@ app.get('/api/runtimes', (req, res) => {
     res.json(buildRuntimesPayload());
 });
 app.use('/api/run', runRouter);
+app.use('/api/assignments/run', runRouter);
+app.use('/api/assignments/:assignmentId/run', runRouter);
+app.use('/api/grading/run', runRouter);
 
 // Fallback 404 handler for unknown routes
 app.use((req, res) => {

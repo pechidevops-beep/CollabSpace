@@ -13,15 +13,33 @@ const javaExecutor = require('../executor/javaExecutor');
 const pythonExecutor = require('../executor/pythonExecutor');
 const { rateLimiter } = require('../middleware/rateLimiter');
 const { concurrencyLimiter } = require('../middleware/concurrency');
+const {
+    buildExecutionCacheKey,
+    containsNonDeterministicApi,
+    getCachedExecution,
+    setCachedExecution,
+} = require('../utils/cache');
+
+// In-flight single-flight coalescing: cacheKey -> Promise<result>
+const inFlightExecutions = new Map();
+
+function runMiddleware(mw, req, res) {
+    return new Promise((resolve, reject) => {
+        mw(req, res, (err) => {
+            if (err) reject(err);
+            else resolve();
+        });
+    });
+}
 
 /**
  * POST /api/run
- * Protected by: requireAuth, rateLimiter, concurrencyLimiter
- * Body: { language: "java"|"python", files: [{ path, content }], stdin?: string }
- * Returns: { stdout, stderr, exitCode, executionTime, status }
+ * Protected by: requireAuth, rateLimiter, executionCache + coalescing, concurrencyLimiter
+ * Body: { language: "java"|"python", files: [{ path, content }], stdin?: string, entryFile?: string }
+ * Returns: { stdout, stderr, exitCode, executionTime, status, cached }
  */
-router.post('/', rateLimiter, concurrencyLimiter, async (req, res) => {
-    const { language, files, stdin } = req.body;
+router.post('/', rateLimiter, async (req, res) => {
+    const { language, files, stdin, entryFile } = req.body;
 
     // ── Validation ──
     if (!language || !files || !Array.isArray(files) || files.length === 0) {
@@ -97,6 +115,58 @@ router.post('/', rateLimiter, concurrencyLimiter, async (req, res) => {
         });
     }
 
+    // ── Deterministic Execution Cache Check (bypasses Docker & concurrency queue on hit) ──
+    const executionContext = String(
+        req.body?.context || req.headers['x-execution-context'] || ''
+    ).trim().toLowerCase();
+    const isAssignmentOrGrading =
+        ['assignment', 'grading', 'assessment'].includes(executionContext) ||
+        Boolean(req.body?.assignmentId || req.body?.grading) ||
+        /(?:assignment|grading)/i.test(String(req.originalUrl || ''));
+    const noCacheRequested =
+        req.body?.noCache === true ||
+        String(req.body?.noCache || '').toLowerCase() === 'true' ||
+        String(req.headers['cache-control'] || '').toLowerCase().includes('no-cache') ||
+        String(req.headers['x-bypass-cache'] || '').toLowerCase() === 'true';
+    const hasNonDeterministicCode = containsNonDeterministicApi(files);
+    const bypassCache = isAssignmentOrGrading || noCacheRequested || hasNonDeterministicCode;
+
+    const cacheKey = buildExecutionCacheKey({ language: lang, files, stdin, entryFile });
+    if (!bypassCache) {
+        const cachedResult = await getCachedExecution(cacheKey);
+        if (cachedResult) {
+            res.setHeader('X-Cache', 'HIT');
+            return res.json({
+                ...cachedResult,
+                cached: true,
+            });
+        }
+
+        // Single-flight coalescing: if an identical run is already executing, await it
+        const existingPromise = inFlightExecutions.get(cacheKey);
+        if (existingPromise) {
+            try {
+                const coalescedResult = await existingPromise;
+                if (res.writableEnded) return;
+                if (['ok', 'compile_error'].includes(coalescedResult?.status)) {
+                    res.setHeader('X-Cache', 'HIT');
+                    return res.json({
+                        ...coalescedResult,
+                        cached: true,
+                    });
+                }
+            } catch {
+                // Fall through to execute independently
+            }
+        }
+    }
+
+    // ── Concurrency Slot Acquisition (only on cache miss) ──
+    await runMiddleware(concurrencyLimiter, req, res);
+    if (res.writableEnded || res.headersSent) {
+        return;
+    }
+
     const runId = uuidv4();
     let tempDir = null;
 
@@ -108,32 +178,57 @@ router.post('/', rateLimiter, concurrencyLimiter, async (req, res) => {
         }
     });
 
-    try {
-        // 1. Create isolated temp directory
-        tempDir = await createTempDir(runId);
+    const executePromise = (async () => {
+        try {
+            // 1. Create isolated temp directory
+            tempDir = await createTempDir(runId);
 
-        // 2. Write all project files recreating folder structure (with Java class name canonicalization)
-        await writeFiles(tempDir, files);
+            // 2. Write all project files recreating folder structure (with Java class name canonicalization)
+            await writeFiles(tempDir, files);
 
-        // 3. Execute inside Docker
-        let result;
-        if (lang === 'java') {
-            result = await javaExecutor.run(tempDir, {
-                stdin,
-                runId,
-                signal: abortController.signal,
-            });
-        } else {
-            result = await pythonExecutor.run(tempDir, files, {
-                stdin,
-                runId,
-                signal: abortController.signal,
-            });
+            // 3. Execute inside Docker
+            let result;
+            if (lang === 'java') {
+                result = await javaExecutor.run(tempDir, {
+                    stdin,
+                    runId,
+                    signal: abortController.signal,
+                    entryFile,
+                });
+            } else {
+                result = await pythonExecutor.run(tempDir, files, {
+                    stdin,
+                    runId,
+                    signal: abortController.signal,
+                    entryFile,
+                });
+            }
+
+            if (!bypassCache) {
+                await setCachedExecution(cacheKey, result);
+            }
+
+            return result;
+        } finally {
+            if (tempDir) {
+                await cleanup(tempDir);
+            }
         }
+    })();
 
+    if (!bypassCache) {
+        inFlightExecutions.set(cacheKey, executePromise);
+    }
+
+    try {
+        const result = await executePromise;
         if (res.writableEnded) return;
-        return res.json(result);
 
+        res.setHeader('X-Cache', bypassCache ? 'BYPASS' : 'MISS');
+        return res.json({
+            ...result,
+            cached: false,
+        });
     } catch (err) {
         if (res.writableEnded) return;
         console.error(`[${runId}] Execution error:`, err.message);
@@ -146,9 +241,8 @@ router.post('/', rateLimiter, concurrencyLimiter, async (req, res) => {
             status: 'error',
         });
     } finally {
-        // 4. Always clean up temp directory
-        if (tempDir) {
-            await cleanup(tempDir);
+        if (inFlightExecutions.get(cacheKey) === executePromise) {
+            inFlightExecutions.delete(cacheKey);
         }
     }
 });

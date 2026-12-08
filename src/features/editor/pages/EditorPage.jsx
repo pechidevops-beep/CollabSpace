@@ -25,7 +25,7 @@ import {
 import { buildFileTree, buildFilePathMap, detectLanguage } from '../../../utils/repository';
 import {
     Save, Download, FolderDown, Plus, FolderPlus, GitCommit,
-    X, History, Play, Terminal, Loader2,
+    X, History, Play, RefreshCw, Terminal, Loader2,
     ChevronRight, ArrowLeft, PanelLeftClose, PanelLeft,
     CheckCircle2, AlertCircle, FileCode, Lock,
 } from 'lucide-react';
@@ -301,7 +301,9 @@ export default function EditorPage() {
                     actorId: user?.id || null,
                 });
                 setFiles(prev => [...prev, created]);
-                handleSelectFile(created.id);
+                setOpenTabs(prev => (prev.some(t => t.id === created.id) ? prev : [...prev, { id: created.id, name: created.name }]));
+                setActiveTabId(created.id);
+                setTabContents(prev => ({ ...prev, [created.id]: created.content ?? '' }));
             }
             setFileFormOpen(false);
             setNewItemName('');
@@ -313,7 +315,7 @@ export default function EditorPage() {
 
     const handleRenameFile = useCallback(async (fileId, newName) => {
         try {
-            const updated = await renameRepositoryFile({ fileId, name: newName, actorId: user?.id || null });
+            const updated = await renameRepositoryFile({ fileId, newName, actorId: user?.id || null });
             setFiles(prev => prev.map(f => f.id === updated.id ? updated : f));
             setOpenTabs(prev => prev.map(t => t.id === fileId ? { ...t, name: updated.name } : t));
         } catch (e) {
@@ -324,12 +326,35 @@ export default function EditorPage() {
     const handleDeleteFile = useCallback(async (fileId) => {
         try {
             await deleteRepositoryFile({ fileId, actorId: user?.id || null });
-            setFiles(prev => prev.filter(f => f.id !== fileId));
-            handleCloseTab(fileId);
+            const idsToRemove = new Set();
+            const collect = (id) => {
+                idsToRemove.add(id);
+                files.filter(f => f.parent_id === id).forEach(c => collect(c.id));
+            };
+            collect(fileId);
+
+            setFiles(prev => prev.filter(f => !idsToRemove.has(f.id)));
+            setOpenTabs(prev => {
+                const next = prev.filter(t => !idsToRemove.has(t.id));
+                if (idsToRemove.has(activeTabId)) {
+                    setActiveTabId(next[next.length - 1]?.id || null);
+                }
+                return next;
+            });
+            setTabContents(prev => {
+                const copy = { ...prev };
+                for (const id of idsToRemove) delete copy[id];
+                return copy;
+            });
+            setDirtyTabs(prev => {
+                const next = new Set(prev);
+                for (const id of idsToRemove) next.delete(id);
+                return next;
+            });
         } catch (e) {
             setError(e.message || 'Failed to delete');
         }
-    }, [user?.id, handleCloseTab]);
+    }, [user?.id, files, activeTabId]);
 
     const handleDownloadCurrentFile = () => {
         if (!activeTabId) return;
@@ -376,7 +401,7 @@ export default function EditorPage() {
         }
     };
 
-    const handleRunCode = async () => {
+    const handleRunCode = async ({ noCache = false } = {}) => {
         if (!activeTabId || running) return;
         const file = files.find(f => f.id === activeTabId);
         if (!file) return;
@@ -387,35 +412,48 @@ export default function EditorPage() {
         try {
             let result;
             if (isProjectLanguage(lang)) {
-                const projectFiles = files
+                const detectedLang = lang.toLowerCase().endsWith('.java') ? 'java'
+                    : lang.toLowerCase().endsWith('.py') ? 'python'
+                        : currentLanguage;
+                const activeFilePath = pathMap.get(file.id) || file.name;
+                const allProjectFiles = files
                     .filter(f => f.type === 'file')
                     .map(f => ({
                         path: pathMap.get(f.id) || f.name,
                         content: tabContents[f.id] ?? f.content ?? '',
                     }));
-                const detectedLang = lang.toLowerCase().endsWith('.java') ? 'java'
-                    : lang.toLowerCase().endsWith('.py') ? 'python'
-                        : currentLanguage;
+                const projectFiles = allProjectFiles.filter(f =>
+                    detectedLang === 'java'
+                        ? !f.path.toLowerCase().endsWith('.py')
+                        : !f.path.toLowerCase().endsWith('.java')
+                );
                 const langFiles = projectFiles.filter(f =>
                     detectedLang === 'java' ? f.path.endsWith('.java') : f.path.endsWith('.py')
                 );
+                const normalizedStdin = stdinValue ? stdinValue.replace(/\\n/g, '\n') : undefined;
                 setExecutionOutput({
                     command: detectedLang === 'java'
                         ? `javac ${langFiles.map(f => f.path).join(' ')} && java <MainClass>`
-                        : `python3 ${langFiles.find(f => f.path.includes('main.py'))?.path || langFiles[0]?.path || 'main.py'}`,
+                        : `python3 ${activeFilePath}`,
                     fileCount: langFiles.length,
                     language: detectedLang === 'java' ? 'Java' : 'Python',
                     version: detectedLang === 'java' ? 'OpenJDK 17' : 'Python 3.11',
                     phase: 'compiling',
                 });
-                result = await executeProject({ language: detectedLang, files: projectFiles, stdin: stdinValue || undefined });
+                result = await executeProject({
+                    language: detectedLang,
+                    files: projectFiles,
+                    stdin: normalizedStdin,
+                    entryFile: activeFilePath,
+                    noCache,
+                });
                 result.command = result.exitCode === 0
                     ? (detectedLang === 'java'
                         ? `javac (${langFiles.length} files) && java → exit 0`
-                        : `python3 → exit 0`)
+                        : `python3 ${activeFilePath} → exit 0`)
                     : (detectedLang === 'java'
                         ? `javac/java → exit ${result.exitCode}`
-                        : `python3 → exit ${result.exitCode}`);
+                        : `python3 ${activeFilePath} → exit ${result.exitCode}`);
                 result.fileCount = langFiles.length;
             } else if (isLanguageSupported(lang)) {
                 result = await executeCode({ code: currentContent, language: lang });
@@ -576,10 +614,22 @@ export default function EditorPage() {
                         <span>{saving ? 'Saving...' : 'Save'}</span>
                     </button>
 
+                    {/* Run Fresh Button: bypasses execution cache */}
+                    <button
+                        type="button"
+                        onClick={() => handleRunCode({ noCache: true })}
+                        disabled={!activeTabId || running}
+                        className="inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[10px] bg-fill-subtle hover:bg-fill-subtle-hover text-text-main text-[11px] font-medium transition disabled:opacity-50 shrink-0"
+                        title="Run fresh (bypass execution cache)"
+                    >
+                        <RefreshCw size={12} />
+                        <span>Run fresh</span>
+                    </button>
+
                     {/* Run Button: Non-clipping, filled mint accent */}
                     <button
                         type="button"
-                        onClick={handleRunCode}
+                        onClick={() => handleRunCode()}
                         disabled={!activeTabId || running}
                         className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-[10px] bg-accent text-on-accent text-[11px] font-semibold transition hover:brightness-105 active:scale-[0.98] disabled:opacity-50 shrink-0 shadow-sm"
                         title="Run code (Java & Python sandbox only)"
@@ -738,7 +788,7 @@ export default function EditorPage() {
                                 <div className="flex items-center gap-2 font-medium">
                                     <Terminal size={14} className="text-accent" />
                                     <span>Output</span>
-                                    {executionOutput && (
+                                    {executionOutput && executionOutput.exitCode !== undefined && (
                                         <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
                                             executionOutput.exitCode === 0
                                                 ? 'bg-semantic-success/15 text-semantic-success'
@@ -747,8 +797,26 @@ export default function EditorPage() {
                                             exit: {executionOutput.exitCode ?? 0}
                                         </span>
                                     )}
+                                    {executionOutput && typeof executionOutput.executionTime === 'number' && (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded font-mono bg-fill-subtle text-text-dim">
+                                            {executionOutput.executionTime}ms
+                                        </span>
+                                    )}
+                                    {executionOutput?.cacheStatus === 'HIT' && (
+                                        <span className="text-[10px] px-1.5 py-0.5 rounded font-mono bg-accent/15 text-accent">
+                                            cached
+                                        </span>
+                                    )}
                                 </div>
                                 <div className="flex items-center gap-2">
+                                    <input
+                                        type="text"
+                                        value={stdinValue}
+                                        onChange={e => setStdinValue(e.target.value)}
+                                        placeholder="stdin (use \n for lines)"
+                                        className="h-6 w-36 sm:w-48 px-2 rounded bg-canvas border border-border-subtle text-[11px] font-mono text-text-main placeholder:text-text-dim focus:outline-none focus:border-accent"
+                                        title="Standard input passed to Scanner / input()"
+                                    />
                                     <button
                                         type="button"
                                         onClick={() => setExecutionOutput(null)}
