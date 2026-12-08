@@ -1,0 +1,115 @@
+services:
+  # ── API Gateway, Reverse Proxy, Load Balancer & Edge Cache ──────────────────
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    ports:
+      - "${GATEWAY_PORT:-8080}:80"
+    depends_on:
+      frontend:
+        condition: service_healthy
+      execution-1:
+        condition: service_healthy
+      execution-2:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - collabspace-net
+
+  # ── Frontend Static App (Vite + React + Nginx) ──────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
+        VITE_EXECUTION_SERVER_URL: ${VITE_EXECUTION_SERVER_URL:-/api/run}
+    restart: unless-stopped
+    networks:
+      - collabspace-net
+
+  # ── Load-Balanced Execution Server Replicas ─────────────────────────────────
+  execution-1:
+    build:
+      context: ./execution-server
+      dockerfile: Dockerfile
+    environment:
+      PORT: 4000
+      NODE_ENV: ${NODE_ENV:-development}
+      INSTANCE_ID: execution-1
+      RUNNING_IN_DOCKER: "true"
+      ALLOW_UNSAFE_LOCAL_EXEC: "false"
+      TRUST_PROXY: 1
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://localhost:5173}
+      REDIS_URL: redis://redis:6379
+      SUPABASE_URL: ${SUPABASE_URL:-${VITE_SUPABASE_URL:-}}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-${VITE_SUPABASE_ANON_KEY:-}}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+      JWT_AUTH_MODE: ${JWT_AUTH_MODE:-jwks}
+      JAVA_IMAGE: collabspace-java:latest
+      PYTHON_IMAGE: collabspace-python:latest
+      SANDBOX_TMP_DIR: /sandbox-tmp
+      SANDBOX_VOLUME: collabspace-sandbox
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - sandbox-tmp:/sandbox-tmp
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - collabspace-net
+
+  execution-2:
+    build:
+      context: ./execution-server
+      dockerfile: Dockerfile
+    environment:
+      PORT: 4000
+      NODE_ENV: ${NODE_ENV:-development}
+      INSTANCE_ID: execution-2
+      RUNNING_IN_DOCKER: "true"
+      ALLOW_UNSAFE_LOCAL_EXEC: "false"
+      TRUST_PROXY: 1
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://localhost:5173}
+      REDIS_URL: redis://redis:6379
+      SUPABASE_URL: ${SUPABASE_URL:-${VITE_SUPABASE_URL:-}}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-${VITE_SUPABASE_ANON_KEY:-}}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+      JWT_AUTH_MODE: ${JWT_AUTH_MODE:-jwks}
+      JAVA_IMAGE: collabspace-java:latest
+      PYTHON_IMAGE: collabspace-python:latest
+      SANDBOX_TMP_DIR: /sandbox-tmp
+      SANDBOX_VOLUME: collabspace-sandbox
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - sandbox-tmp:/sandbox-tmp
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - collabspace-net
+
+  # ── Distributed Cache & Sliding-Window Rate Limiter Store ───────────────────
+  redis:
+    image: redis:alpine
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - collabspace-net
+
+volumes:
+  sandbox-tmp:
+    name: collabspace-sandbox
+
+networks:
+  collabspace-net:
+    driver: bridge

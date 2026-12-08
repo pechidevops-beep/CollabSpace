@@ -1,11 +1,23 @@
 require('dotenv').config();
+const os = require('os');
 const express = require('express');
 const cors = require('cors');
 const { requireAuth } = require('./middleware/auth');
+const { apiRateLimiter } = require('./middleware/rateLimiter');
+const { getConcurrencyStats } = require('./middleware/concurrency');
+const { getCacheStats } = require('./utils/cache');
+const { checkDockerAvailable } = require('./utils/docker');
+const { isLocalDevFallbackAllowed, isRunningInContainer } = require('./utils/localFallback');
+const { MAX_FILES, MAX_SINGLE_FILE_BYTES, MAX_TOTAL_BYTES } = require('./utils/fileSystem');
 const runRouter = require('./routes/run');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+const INSTANCE_ID = process.env.INSTANCE_ID || os.hostname();
+
+// Trust reverse proxy / API gateway headers (X-Forwarded-For, X-Forwarded-Proto)
+const trustProxyRaw = process.env.TRUST_PROXY;
+app.set('trust proxy', trustProxyRaw === undefined ? 1 : (trustProxyRaw === 'true' ? true : (trustProxyRaw === 'false' ? false : trustProxyRaw)));
 
 const KNOWN_LOCAL_JWT_SECRETS = new Set([
     'super-secret-jwt-token-with-at-least-32-characters-in-it',
@@ -28,6 +40,19 @@ function validateServerEnvironment() {
         (process.env.ALLOW_TEST_AUTH === 'true' || process.env.ALLOW_TEST_AUTH === '1')
     ) {
         throw new Error('FATAL: Refusing to start in production with ALLOW_TEST_AUTH enabled.');
+    }
+
+    const unsafeLocalExec =
+        process.env.ALLOW_UNSAFE_LOCAL_EXEC === 'true' ||
+        process.env.ALLOW_UNSAFE_LOCAL_EXEC === '1';
+
+    if (unsafeLocalExec) {
+        if (nodeEnv !== 'development') {
+            throw new Error(`FATAL: Refusing to start with ALLOW_UNSAFE_LOCAL_EXEC enabled outside development (NODE_ENV=${nodeEnv || 'unset'}).`);
+        }
+        if (isRunningInContainer()) {
+            throw new Error('FATAL: Refusing to start with ALLOW_UNSAFE_LOCAL_EXEC enabled inside Docker/Compose.');
+        }
     }
 
     if (nodeEnv !== 'development' && nodeEnv !== 'test') {
@@ -84,10 +109,17 @@ const corsOptions = {
     },
     credentials: true,
     methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Cache-Control', 'X-Bypass-Cache', 'X-Request-ID'],
+    exposedHeaders: ['X-Cache', 'X-Instance-Id', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'],
 };
 
 app.use(cors(corsOptions));
+
+// Tag responses with instance ID for load-balancing observability
+app.use((req, res, next) => {
+    res.setHeader('X-Instance-Id', INSTANCE_ID);
+    next();
+});
 
 // Body limit (2MB) with graceful 413 error handling
 const BODY_LIMIT = process.env.BODY_LIMIT || '2mb';
@@ -106,19 +138,59 @@ app.use((err, req, res, next) => {
     next(err);
 });
 
-const { getConcurrencyStats } = require('./middleware/concurrency');
+function buildRuntimesPayload() {
+    return {
+        languages: [
+            {
+                id: 'java',
+                name: 'Java',
+                version: 'OpenJDK 17',
+                memoryLimit: process.env.JAVA_MEMORY_LIMIT || '512m',
+                compileTimeoutMs: parseInt(process.env.COMPILE_TIMEOUT_MS || '15000', 10),
+                runTimeoutMs: parseInt(process.env.RUN_TIMEOUT_MS || '10000', 10),
+            },
+            {
+                id: 'python',
+                name: 'Python',
+                version: 'Python 3.11',
+                memoryLimit: process.env.PYTHON_MEMORY_LIMIT || '128m',
+                runTimeoutMs: parseInt(process.env.RUN_TIMEOUT_MS || '10000', 10),
+            },
+        ],
+        limits: {
+            maxFiles: MAX_FILES,
+            maxSingleFileBytes: MAX_SINGLE_FILE_BYTES,
+            maxTotalBytes: MAX_TOTAL_BYTES,
+        },
+    };
+}
 
-// Health check endpoint (public for orchestrators / health monitoring)
-app.get('/health', (req, res) => {
+// Health check endpoint (public for orchestrators / load balancers / health monitoring)
+app.get('/health', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const dockerAvailable = process.env.NODE_ENV === 'test' ? true : await checkDockerAvailable();
     res.json({
         status: 'ok',
+        instanceId: INSTANCE_ID,
         uptime: process.uptime(),
+        dockerAvailable,
         concurrency: getConcurrencyStats(),
+        cache: getCacheStats(),
     });
 });
 
-// Protect /api/run and every other route with Supabase access-token authentication
-app.use('/api', requireAuth);
+// Cacheable runtime discovery endpoint (for API gateway & reverse proxy caching)
+app.get('/runtimes', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.json(buildRuntimesPayload());
+});
+
+// Protect /api/* routes with Supabase access-token auth + general API rate limiting
+app.use('/api', requireAuth, apiRateLimiter);
+app.get('/api/runtimes', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.json(buildRuntimesPayload());
+});
 app.use('/api/run', runRouter);
 
 // Fallback 404 handler for unknown routes
@@ -137,7 +209,7 @@ app.use((err, req, res, next) => {
 
 const { startupReaper, startReaperInterval } = require('./utils/reaper');
 
-if (require.main === module && process.env.NODE_ENV !== 'test') {
+if (require.main === module) {
     validateServerEnvironment();
     app.listen(PORT, () => {
         console.log(`🚀 CollabSpace Execution Server running on port ${PORT}`);
@@ -145,6 +217,14 @@ if (require.main === module && process.env.NODE_ENV !== 'test') {
         console.log(`   Java image:   ${process.env.JAVA_IMAGE || 'collabspace-java'}`);
         console.log(`   Python image: ${process.env.PYTHON_IMAGE || 'collabspace-python'}`);
         console.log(`   Timeout:      ${process.env.EXECUTION_TIMEOUT_MS || 8000}ms`);
+
+        if (isLocalDevFallbackAllowed()) {
+            console.warn('========================================================================');
+            console.warn('⚠️  SECURITY WARNING: ALLOW_UNSAFE_LOCAL_EXEC=true IS ENABLED!');
+            console.warn('⚠️  If Docker is unavailable, submitted code executes UNSANDBOXED');
+            console.warn('⚠️  directly on the host machine. NEVER use in production or Compose.');
+            console.warn('========================================================================');
+        }
 
         // Initialize Docker container reaper
         startupReaper().catch(() => {});

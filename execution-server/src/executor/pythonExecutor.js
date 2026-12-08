@@ -1,5 +1,6 @@
 const path = require('path');
-const { dockerRun, COMPILE_TIMEOUT_MS, RUN_TIMEOUT_MS } = require('../utils/docker');
+const { dockerRun, checkDockerAvailable, COMPILE_TIMEOUT_MS, RUN_TIMEOUT_MS } = require('../utils/docker');
+const { isLocalDevFallbackAllowed, resolvePythonBin, runLocalProcess } = require('../utils/localFallback');
 
 const PYTHON_IMAGE = process.env.PYTHON_IMAGE || 'collabspace-python';
 
@@ -8,12 +9,13 @@ const SAFE_PY_FILENAME_RE = /^[a-zA-Z0-9_\-]+(?:\/[a-zA-Z0-9_\-]+)*\.py$/;
 
 /**
  * Validates and detects the Python entry point file.
- * Priority: main.py > app.py > run.py > index.py > first valid .py file found
+ * Priority: preferredEntry (if valid .py in project) > main.py > app.py > run.py > index.py > first valid .py file found
  *
  * @param {Array<{path: string, content: string}>} files
+ * @param {string|null} [preferredEntry]
  * @returns {string} - Relative path to the entry file (e.g., "main.py" or "src/main.py")
  */
-function detectEntryPoint(files) {
+function detectEntryPoint(files, preferredEntry = null) {
     if (!Array.isArray(files) || files.length === 0) {
         throw new Error('No files provided for execution.');
     }
@@ -33,6 +35,13 @@ function detectEntryPoint(files) {
                 `Invalid Python filename "${pyFile}". ` +
                 'Filenames must contain only alphanumeric characters, dashes, underscores, and forward slashes, and end with .py.'
             );
+        }
+    }
+
+    if (preferredEntry && typeof preferredEntry === 'string') {
+        const normalizedPref = preferredEntry.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (pyFiles.includes(normalizedPref)) {
+            return normalizedPref;
         }
     }
 
@@ -57,10 +66,22 @@ function detectEntryPoint(files) {
     return chosen;
 }
 
+const PY_BOOTSTRAP = [
+    'import ast, os, sys, traceback',
+    'p = sys.argv[1]',
+    'try:',
+    '    with open(p, "rb") as f:',
+    '        ast.parse(f.read(), filename=p)',
+    'except SyntaxError:',
+    '    traceback.print_exc()',
+    '    sys.exit(126)',
+    'os.execv(sys.executable, [sys.executable, "-u", p])',
+].join('\n');
+
 /**
- * Run a Python multi-file project inside Docker.
- * Step 1: Pre-flight syntax validation (py_compile) -> returns compile_error if invalid.
- * Step 2: Direct argv execution without sh -c -> returns ok, timeout, or oom_killed.
+ * Run a Python multi-file project inside a single hardened Docker container.
+ * Performs fast in-process ast.parse syntax check (exit 126 -> compile_error)
+ * then replaces process via os.execv with `python3 -u /app/<entryPoint>`.
  *
  * @param {string} tempDir - Absolute path to temp directory
  * @param {Array<{path: string, content: string}>} files - All project files
@@ -68,69 +89,65 @@ function detectEntryPoint(files) {
  * @param {string} [options.stdin]
  * @param {string} [options.runId]
  * @param {AbortSignal} [options.signal]
+ * @param {string} [options.entryFile]
  * @returns {Promise<{stdout, stderr, exitCode, executionTime, status}>}
  */
 async function run(tempDir, files, options = {}) {
-    const { stdin, runId, signal } = options;
-    const entryPoint = detectEntryPoint(files);
+    const { stdin, runId, signal, entryFile } = options;
+    const entryPoint = detectEntryPoint(files, entryFile);
+    const timeoutMs = options.timeoutMs || Math.max(RUN_TIMEOUT_MS, Math.min(COMPILE_TIMEOUT_MS, RUN_TIMEOUT_MS));
 
-    // ── STEP 1: Syntax / Compilation Check (In-memory via ast.parse) ──────────
-    const compileResult = await dockerRun(
-        PYTHON_IMAGE,
-        tempDir,
-        ['python3', '-c', `import ast; ast.parse(open('/app/${entryPoint}', 'rb').read())`],
-        {
-            timeoutMs: Math.min(COMPILE_TIMEOUT_MS, 5000),
-            runId: `${runId || 'run'}-syntax`,
+    let execResult;
+    const dockerReady = process.env.NODE_ENV === 'test' ? true : await checkDockerAvailable();
+    if (!dockerReady && isLocalDevFallbackAllowed()) {
+        const pyBin = resolvePythonBin();
+        const localEntry = path.resolve(tempDir, entryPoint);
+        execResult = await runLocalProcess({
+            command: pyBin,
+            args: ['-u', '-c', PY_BOOTSTRAP, localEntry],
+            cwd: tempDir,
+            stdin,
+            timeoutMs,
             signal,
-            isCompile: true,
+            env: {
+                PYTHONPATH: tempDir,
+                PYTHONDONTWRITEBYTECODE: '1',
+                MPLBACKEND: 'Agg',
+                OPENBLAS_NUM_THREADS: '1',
+                OMP_NUM_THREADS: '1',
+            },
+        });
+    } else {
+        const argv = ['python3', '-u', '-c', PY_BOOTSTRAP, `/app/${entryPoint}`];
+        execResult = await dockerRun(PYTHON_IMAGE, tempDir, argv, {
+            stdin,
+            timeoutMs,
+            runId: `${runId || 'run'}-exec`,
+            signal,
+            isCompile: false,
             env: {
                 PYTHONPATH: '/app',
                 PYTHONDONTWRITEBYTECODE: '1',
                 PYTHONPYCACHEPREFIX: '/tmp/pycache',
+                HOME: '/tmp',
+                MPLCONFIGDIR: '/tmp/matplotlib',
+                MPLBACKEND: 'Agg',
+                OPENBLAS_NUM_THREADS: '1',
+                OMP_NUM_THREADS: '1',
+                NUMEXPR_NUM_THREADS: '1',
             },
-        }
-    );
-
-    if (compileResult.status === 'cancelled') {
-        return compileResult;
+        });
     }
 
-    if (compileResult.status === 'timeout') {
+    if (execResult.exitCode === 126) {
         return {
-            ...compileResult,
-            status: 'timeout',
-            stderr: 'Syntax check timed out.\n' + compileResult.stderr,
-        };
-    }
-
-    if (compileResult.exitCode !== 0) {
-        return {
-            ...compileResult,
+            ...execResult,
+            exitCode: 1,
             status: 'compile_error',
         };
     }
 
-    // ── STEP 2: Execution ──────────────────────────────────────────────────────
-    const argv = ['python3', '-u', `/app/${entryPoint}`];
-
-    const execResult = await dockerRun(PYTHON_IMAGE, tempDir, argv, {
-        stdin,
-        timeoutMs: options.timeoutMs || RUN_TIMEOUT_MS,
-        runId: `${runId || 'run'}-exec`,
-        signal,
-        isCompile: false,
-        env: {
-            PYTHONPATH: '/app',
-            PYTHONDONTWRITEBYTECODE: '1',
-            PYTHONPYCACHEPREFIX: '/tmp/pycache',
-        },
-    });
-
-    return {
-        ...execResult,
-        executionTime: compileResult.executionTime + execResult.executionTime,
-    };
+    return execResult;
 }
 
 module.exports = { run, detectEntryPoint, SAFE_PY_FILENAME_RE };
