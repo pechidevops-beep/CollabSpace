@@ -52,15 +52,18 @@ services:
       PYTHON_IMAGE: collabspace-python:latest
       SANDBOX_TMP_DIR: /sandbox-tmp
       SANDBOX_VOLUME: collabspace-sandbox
+      DOCKER_HOST: tcp://socket-proxy:2375
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - sandbox-tmp:/sandbox-tmp
     depends_on:
       redis:
         condition: service_healthy
+      socket-proxy:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - collabspace-net
+      - sandbox-control-net
 
   execution-2:
     build:
@@ -83,15 +86,45 @@ services:
       PYTHON_IMAGE: collabspace-python:latest
       SANDBOX_TMP_DIR: /sandbox-tmp
       SANDBOX_VOLUME: collabspace-sandbox
+      DOCKER_HOST: tcp://socket-proxy:2375
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - sandbox-tmp:/sandbox-tmp
     depends_on:
       redis:
         condition: service_healthy
+      socket-proxy:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - collabspace-net
+      - sandbox-control-net
+
+  # ── Least-Privilege Docker Socket Proxy ───────────────────────────────────
+  # Only service mounting /var/run/docker.sock. Enforces collabspace=true label,
+  # image allowlist, readonly rootfs, --network=none, --cap-drop=ALL, no bind
+  # mounts, and blocks /exec, /images, /volumes, /networks, and unlabelled containers.
+  socket-proxy:
+    build:
+      context: ./docker-socket-proxy
+      dockerfile: Dockerfile
+    environment:
+      PROXY_PORT: 2375
+      DOCKER_SOCKET_PATH: /var/run/docker.sock
+      ALLOWED_IMAGES: collabspace-java,collabspace-java:latest,collabspace-python,collabspace-python:latest
+      ALLOWED_SANDBOX_VOLUME: collabspace-sandbox
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:2375/_ping', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - sandbox-control-net
 
   # ── Distributed Cache & Sliding-Window Rate Limiter Store ───────────────────
   redis:
@@ -126,3 +159,6 @@ volumes:
 networks:
   collabspace-net:
     driver: bridge
+  sandbox-control-net:
+    driver: bridge
+    internal: true
