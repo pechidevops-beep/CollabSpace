@@ -1922,6 +1922,7 @@ CREATE INDEX IF NOT EXISTS idx_join_attempts_user_action_time ON public.join_att
 -- Enable RLS and revoke all client access from anon and authenticated (Item 5)
 ALTER TABLE public.join_attempts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.join_attempts FROM anon, authenticated;
+GRANT ALL ON TABLE public.join_attempts TO service_role;
 
 -- BEFORE INSERT trigger that overrides any client-supplied join_code (Item 3)
 CREATE OR REPLACE FUNCTION public.enforce_workspace_join_code()
@@ -2736,6 +2737,8 @@ CREATE TABLE IF NOT EXISTS public.repository_files_dedup_archive (
 -- Enable RLS and revoke all client access from anon and authenticated (Item 5)
 ALTER TABLE public.repository_files_dedup_archive ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.repository_files_dedup_archive FROM anon, authenticated;
+GRANT ALL ON TABLE public.repository_files_dedup_archive TO service_role;
+GRANT ALL ON SEQUENCE public.repository_files_dedup_archive_archive_id_seq TO service_role;
 
 -- Deduplication (Item 1, 2):
 -- If duplicate FOLDERS exist (type = 'folder'), RAISE EXCEPTION and abort transaction.

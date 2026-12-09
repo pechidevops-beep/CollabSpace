@@ -371,13 +371,23 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
   test('10. Prove: nobody can set a member role to owner', async (t) => {
     if (!SERVICE_ROLE_KEY) return t.skip('Requires live test environment credentials');
 
-    // Admin attempting to promote anyone to owner
-    const { error: errAdmin } = await clients.admin
+    // Admin attempting to promote anyone to owner (RLS USING filters out non-owners -> 0 rows updated or error)
+    const { data: adminRows, error: errAdmin } = await clients.admin
       .from('workspace_members')
       .update({ role: 'owner' })
       .eq('workspace_id', teamWorkspace.id)
-      .eq('user_id', users.studentA.id);
-    assert.ok(errAdmin !== null, 'Admin must not promote to owner');
+      .eq('user_id', users.studentA.id)
+      .select('*');
+    assert.ok(errAdmin !== null || (Array.isArray(adminRows) && adminRows.length === 0), 'Admin must not promote to owner');
+
+    // Verify with service role that studentA role did not change
+    const { data: verifyMember } = await adminClient
+      .from('workspace_members')
+      .select('role')
+      .eq('workspace_id', teamWorkspace.id)
+      .eq('user_id', users.studentA.id)
+      .single();
+    assert.equal(verifyMember?.role, 'contributor');
 
     // Even owner cannot update role to owner (prevents unauthorized co-ownership)
     const { error: errOwner } = await clients.owner
@@ -574,12 +584,18 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
     assert.notEqual(wsWithWeakCode.join_code, 'WEAK-12', 'Trigger must override client-supplied join code');
     assert.match(wsWithWeakCode.join_code, /^TEAM-[A-Z0-9]{8}$/, 'Generated join code must match format');
 
-    // 2. Admin direct update of join_code fails
-    const { error: directUpdateErr } = await clients.admin
+    // 2. Owner and admin direct update of join_code fails at BEFORE UPDATE trigger
+    const { error: ownerDirectUpdateErr } = await clients.owner
       .from('workspaces')
       .update({ join_code: 'TEAM-HACKED99' })
       .eq('id', wsWithWeakCode.id);
-    assert.ok(directUpdateErr !== null, 'Direct update to join_code must be rejected by trigger');
+    assert.ok(ownerDirectUpdateErr !== null, 'Owner direct update to join_code must be rejected by trigger');
+
+    const { error: adminDirectUpdateErr } = await clients.admin
+      .from('workspaces')
+      .update({ join_code: 'TEAM-HACKED88' })
+      .eq('id', teamWorkspace.id);
+    assert.ok(adminDirectUpdateErr !== null, 'Admin direct update to join_code must be rejected by trigger');
 
     // 3. Contributor/outsider calling regenerate_join_code returns failure JSON
     const { data: contributorRegenData, error: contributorRegenErr } = await clients.studentA.rpc('regenerate_join_code', {
@@ -740,12 +756,22 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       .eq('id', pr.id);
     assert.ok(immutableRepoErr !== null && immutableRepoErr.message.includes('repository_id is immutable'), 'repository_id must be immutable');
 
-    // 4. Non-member cannot update PR (caller role is NULL) (Item 3)
-    const { error: nonMemberUpdateErr } = await clients.outsider
+    // 4. Non-member cannot update PR (caller role is NULL -> 0 rows matched under RLS) (Item 3)
+    const { data: nonMemberRows, error: nonMemberUpdateErr } = await clients.outsider
       .from('pull_requests')
       .update({ title: 'Outsider tampered title' })
-      .eq('id', pr.id);
-    assert.ok(nonMemberUpdateErr !== null, 'Non-member must be denied from updating pull request');
+      .eq('id', pr.id)
+      .select('*');
+    assert.ok(
+      nonMemberUpdateErr !== null || (Array.isArray(nonMemberRows) && nonMemberRows.length === 0),
+      'Non-member must be denied from updating pull request'
+    );
+    const { data: verifyPr } = await adminClient
+      .from('pull_requests')
+      .select('title')
+      .eq('id', pr.id)
+      .single();
+    assert.notEqual(verifyPr?.title, 'Outsider tampered title');
 
     // 5. Only owner/admin may leave 'merged' status; author cannot un-merge (Item 3)
     const { error: authorUnmergeErr } = await clients.studentA

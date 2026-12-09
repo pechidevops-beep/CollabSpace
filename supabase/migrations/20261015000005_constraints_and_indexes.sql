@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS public.repository_files_dedup_archive (
 -- Enable RLS and revoke all client access from anon and authenticated (Item 5)
 ALTER TABLE public.repository_files_dedup_archive ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.repository_files_dedup_archive FROM anon, authenticated;
+GRANT ALL ON TABLE public.repository_files_dedup_archive TO service_role;
+GRANT ALL ON SEQUENCE public.repository_files_dedup_archive_archive_id_seq TO service_role;
 
 -- Deduplication (Item 1, 2):
 -- If duplicate FOLDERS exist (type = 'folder'), RAISE EXCEPTION and abort transaction.
