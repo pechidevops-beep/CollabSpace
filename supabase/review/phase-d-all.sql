@@ -1402,10 +1402,13 @@ DROP POLICY IF EXISTS "activities_insert" ON public.activities;
 -- 2. WORKSPACES
 -- ============================================================================
 
--- Read workspace: all 4 roles (owner, admin, contributor, viewer)
+-- Read workspace: owner (needed for INSERT ... RETURNING before AFTER INSERT trigger) + all 4 member roles
 CREATE POLICY "workspaces_select" ON public.workspaces
   FOR SELECT TO authenticated
-  USING (app_private.is_workspace_member(id, (SELECT auth.uid())));
+  USING (
+    owner_id = (SELECT auth.uid()) OR
+    app_private.is_workspace_member(id, (SELECT auth.uid()))
+  );
 
 -- Create workspace: owner_id must match authenticated user
 CREATE POLICY "workspaces_insert" ON public.workspaces
