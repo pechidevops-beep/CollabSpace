@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 
@@ -84,6 +85,16 @@ async function main() {
   // Safety: refuse unless __test_project_marker table exists
   await checkTestMarker();
 
+  // Clean up any leftover rehearsal_*@testcollabspace.internal users from prior aborted runs
+  const { data: existingList } = await adminClient.auth.admin.listUsers({ perPage: 1000 });
+  const staleUsers = (existingList?.users || []).filter((u) =>
+    typeof u.email === 'string' && u.email.endsWith('@testcollabspace.internal')
+  );
+  for (const stale of staleUsers) {
+    await adminClient.auth.admin.deleteUser(stale.id);
+  }
+  await adminClient.from('workspaces').delete().in('join_code', ['TEAM-LEGACY1', 'TEAM-LEGACY2']);
+
   const timestamp = Date.now();
   const users = {};
   const userRoles = ['owner', 'admin', 'studentA', 'studentB', 'viewer', 'outsider'];
@@ -110,6 +121,8 @@ async function main() {
     console.log(`   - Created ${role}: ${data.user.id} (${email})`);
   }
 
+  const genJoinCode = () => `TEAM-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
   // 2. Create workspaces (one named "My Workspace", one classroom)
   console.log('\n2. Creating workspaces...');
   const { data: teamWs, error: teamErr } = await adminClient
@@ -118,7 +131,7 @@ async function main() {
       name: 'My Workspace',
       type: 'team',
       owner_id: users.owner.id,
-      join_code: 'TEAM-LEGACY1', // Pre-migration format
+      join_code: genJoinCode(),
     })
     .select('*')
     .single();
@@ -132,7 +145,7 @@ async function main() {
       name: 'CS101 Algorithms & Systems',
       type: 'classroom',
       owner_id: users.owner.id,
-      join_code: 'TEAM-LEGACY2', // Pre-migration format
+      join_code: genJoinCode(),
     })
     .select('*')
     .single();
@@ -202,7 +215,7 @@ async function main() {
   const branches = createdRepos.map((r) => ({
     repository_id: r.id,
     name: 'main',
-    is_default: true,
+    created_by: r.created_by || users.owner.id,
   }));
 
   const { data: createdBranches, error: branchErr } = await adminClient
@@ -224,14 +237,14 @@ async function main() {
       branch_id: teamBranch.id,
       name: 'README.md',
       content: '# Core Platform\nWelcome to CollabSpace rehearsal test.',
-      is_folder: false,
+      type: 'file',
     },
     {
       repository_id: teamRepo.id,
       branch_id: teamBranch.id,
       name: 'index.js',
       content: 'console.log("CollabSpace initialized");',
-      is_folder: false,
+      type: 'file',
     },
     // Duplicate sibling file 1
     {
@@ -240,7 +253,7 @@ async function main() {
       parent_id: null,
       name: 'duplicate.py',
       content: '# Duplicate file version 1 (older)',
-      is_folder: false,
+      type: 'file',
       updated_at: new Date(Date.now() - 3600000).toISOString(),
     },
     // Duplicate sibling file 2 (same repository_id, branch_id, parent_id, name)
@@ -250,7 +263,7 @@ async function main() {
       parent_id: null,
       name: 'duplicate.py',
       content: '# Duplicate file version 2 (newer)',
-      is_folder: false,
+      type: 'file',
       updated_at: new Date().toISOString(),
     },
   ];
