@@ -3714,6 +3714,11 @@ CREATE TABLE public.__test_project_marker (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO public.__test_project_marker DEFAULT VALUES;
+ALTER TABLE public.__test_project_marker ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.__test_project_marker FROM anon, authenticated;
+GRANT ALL ON TABLE public.__test_project_marker TO service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
 
 -- ============================================================================
 -- DONE. The public schema is now clean and ready for a fresh baseline run.
