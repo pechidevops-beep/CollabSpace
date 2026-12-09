@@ -12,6 +12,8 @@
     --color-border: 0 0 0;
     --border-opacity: 0.06;
     --border-subtle: rgb(0 0 0 / 0.06);
+    --fill-subtle: rgb(0 0 0 / 0.05);
+    --fill-subtle-hover: rgb(0 0 0 / 0.08);
 
     --color-text: 29 29 31;
     --color-text-sub: 110 110 115;
@@ -63,6 +65,8 @@
     --color-border: 255 255 255;
     --border-opacity: 0.06;
     --border-subtle: rgb(255 255 255 / 0.06);
+    --fill-subtle: rgb(255 255 255 / 0.06);
+    --fill-subtle-hover: rgb(255 255 255 / 0.10);
 
     --color-text: 245 245 247;
     --color-text-sub: 161 161 166;
@@ -224,11 +228,11 @@
   }
 
   .btn-secondary {
-    @apply bg-black/5 hover:bg-black/8 dark:bg-white/6 dark:hover:bg-white/10 text-text-main border-0;
+    @apply bg-fill-subtle hover:bg-fill-subtle-hover text-text-main border-0;
   }
 
   .btn-ghost {
-    @apply text-text-sub hover:text-text-main hover:bg-black/5 dark:hover:bg-white/6 border-0;
+    @apply text-text-sub hover:text-text-main hover:bg-fill-subtle border-0;
   }
 
   .sidebar-link {

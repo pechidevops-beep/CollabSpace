@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Calendar, CheckCircle2, CircleDashed, AlertCircle } from 'lucide-react';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 
 export default function AssignmentCard({ assignment, workspaceId, submission }) {
     // Determine progress from real submission
@@ -17,7 +17,7 @@ export default function AssignmentCard({ assignment, workspaceId, submission }) 
     // Status determination
     let StatusIcon = CircleDashed;
     let statusColor = 'text-text-dim';
-    let statusBg = 'bg-black/5 dark:bg-white/6';
+    let statusBg = 'bg-fill-subtle';
     let statusBorder = 'border-border-subtle';
     let statusText = 'Pending';
 
@@ -75,7 +75,7 @@ export default function AssignmentCard({ assignment, workspaceId, submission }) 
                     )}
 
                     {/* Progress Bar */}
-                    <div className="w-full h-1.5 bg-black/6 dark:bg-white/8 rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-fill-subtle rounded-full overflow-hidden">
                         <div
                             className={`h-full rounded-full transition-all duration-300 ${
                                 progress === 100 ? 'bg-semantic-success' : 'bg-brand'

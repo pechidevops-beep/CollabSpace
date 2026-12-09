@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Button from '../components/ui/Button';
 import ThemeToggle from '../components/ui/ThemeToggle';
-import Card from '../components/ui/Card';
+import Card from '../components/ui/card';
 import {
   Code2,
   FolderGit2,
@@ -195,7 +195,7 @@ export default function LandingPage() {
       {/* Hero Section */}
       <section className="relative px-6 pt-20 pb-16 text-center max-w-5xl mx-auto">
         {/* Subtle pill tag */}
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/5 dark:bg-white/6 border border-border-subtle text-[11px] font-medium text-text-sub mb-6">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-fill-subtle border border-border-subtle text-[11px] font-medium text-text-sub mb-6">
           <Sparkles size={13} className="text-accent" />
           <span>Next-generation workspace for code and education</span>
         </div>
@@ -277,7 +277,7 @@ export default function LandingPage() {
         <div className="max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           {/* Chapter Text Column (5 cols) */}
           <div className="lg:col-span-5 space-y-6">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[6px] bg-black/5 dark:bg-white/6 border border-border-subtle text-[11px] font-semibold text-accent uppercase tracking-wider">
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[6px] bg-fill-subtle border border-border-subtle text-[11px] font-semibold text-accent uppercase tracking-wider">
               {chapters[activeChapter].badge}
             </div>
 
@@ -365,7 +365,7 @@ export default function LandingPage() {
                 }`}
               >
                 <div>
-                  <div className="h-10 w-10 rounded-[10px] bg-black/5 dark:bg-white/6 flex items-center justify-center text-accent mb-4">
+                  <div className="h-10 w-10 rounded-[10px] bg-fill-subtle flex items-center justify-center text-accent mb-4">
                     <Icon size={20} />
                   </div>
                   <h3 className="text-sm font-semibold text-text-main tracking-tight">

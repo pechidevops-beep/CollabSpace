@@ -4,7 +4,7 @@ import { useAuth } from '../../../context/AuthContext';
 import PageTransition from '../../../components/shared/PageTransition';
 import Button from '../../../components/ui/Button';
 import Skeleton from '../../../components/ui/Skeleton';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 import EmptyState from '../../../components/ui/EmptyState';
 import {
     getAssignmentById,
@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 
 const STATUS_CONFIG = {
-    pending: { label: 'Pending', color: 'text-text-dim', bg: 'bg-black/5 dark:bg-white/6', border: 'border-border-subtle' },
+    pending: { label: 'Pending', color: 'text-text-dim', bg: 'bg-fill-subtle', border: 'border-border-subtle' },
     submitted: { label: 'Submitted', color: 'text-accent', bg: 'bg-accent/10', border: 'border-accent/20' },
     reviewed: { label: 'Reviewed', color: 'text-semantic-success', bg: 'bg-semantic-success/10', border: 'border-semantic-success/20' },
     returned: { label: 'Returned', color: 'text-semantic-warning', bg: 'bg-semantic-warning/10', border: 'border-semantic-warning/20' },
@@ -308,7 +308,7 @@ export default function AssignmentPage() {
                                     <Card key={s.id} className="p-4">
                                         <div className="flex items-center justify-between mb-2">
                                             <div className="flex items-center gap-3">
-                                                <div className="w-8 h-8 rounded-full bg-black/5 dark:bg-white/6 flex items-center justify-center text-[11px] font-semibold text-text-main">
+                                                <div className="w-8 h-8 rounded-full bg-fill-subtle flex items-center justify-center text-[11px] font-semibold text-text-main">
                                                     {(s.student_name || '?')[0].toUpperCase()}
                                                 </div>
                                                 <div>

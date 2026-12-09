@@ -7,7 +7,7 @@ import Button from '../../../components/ui/Button';
 import Input from '../../../components/ui/Input';
 import Modal from '../../../components/ui/Modal';
 import Badge from '../../../components/ui/Badge';
-import Card, { CardRow } from '../../../components/ui/Card';
+import Card, { CardRow } from '../../../components/ui/card';
 import CountUp from '../../../components/ui/CountUp';
 import EmptyState from '../../../components/ui/EmptyState';
 import { supabase } from '../../../lib/supabaseClient';
@@ -310,7 +310,7 @@ export default function DashboardPage() {
       setNewRepoName('');
       setNewRepoDesc('');
       setNewRepoOpen(false);
-      navigate(`/app/workspace/${newRepoWorkspaceId}/repo/${repo.id}/editor`);
+      navigate(`/app/workspace/${newRepoWorkspaceId}/editor/${repo.id}`);
     } catch (err) {
       setRepoError(err?.message || 'Failed to create repository');
     }
@@ -429,7 +429,7 @@ export default function DashboardPage() {
                   icon={Terminal}
                   onClick={() =>
                     navigate(
-                      `/app/workspace/${latestRepo.workspace_id}/repo/${latestRepo.id}/editor`
+                      `/app/workspace/${latestRepo.workspace_id}/editor/${latestRepo.id}`
                     )
                   }
                 >
@@ -472,7 +472,7 @@ export default function DashboardPage() {
               icon={BookOpen}
               onClick={() => {
                 if (workspaces.length > 0) {
-                  navigate(`/app/workspace/${workspaces[0].id}/classroom`);
+                  navigate(`/app/workspace/${workspaces[0].id}/assessments`);
                 } else {
                   setCreateOpen(true);
                 }

@@ -119,7 +119,7 @@ export default function Sidebar({ onOpenCmd }) {
                 isExpanded ? (
                   <button
                     type="button"
-                    className="w-full flex items-center justify-between h-10 px-2.5 rounded-[10px] bg-black/5 dark:bg-white/6 hover:bg-black/8 dark:hover:bg-white/10 text-xs text-text-main transition-colors focus-visible:ring-2 focus-visible:ring-accent"
+                    className="w-full flex items-center justify-between h-10 px-2.5 rounded-[10px] bg-fill-subtle hover:bg-fill-subtle-hover text-xs text-text-main transition-colors focus-visible:ring-2 focus-visible:ring-accent"
                     aria-label="Switch workspace"
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -134,7 +134,7 @@ export default function Sidebar({ onOpenCmd }) {
                   <Tooltip content={activeWorkspace ? `Workspace: ${activeWorkspace.name}` : 'Switch Workspace'} position="right">
                     <button
                       type="button"
-                      className="w-11 h-11 flex items-center justify-center rounded-[10px] border-0 bg-black/5 dark:bg-white/6 hover:bg-black/8 dark:hover:bg-white/10 text-text-sub hover:text-text-main transition-colors focus-visible:ring-2 focus-visible:ring-accent"
+                      className="w-11 h-11 flex items-center justify-center rounded-[10px] border-0 bg-fill-subtle hover:bg-fill-subtle-hover text-text-sub hover:text-text-main transition-colors focus-visible:ring-2 focus-visible:ring-accent"
                       aria-label="Switch workspace"
                     >
                       <Building2 size={18} />
@@ -205,7 +205,7 @@ export default function Sidebar({ onOpenCmd }) {
                   className="w-full flex items-center gap-2.5 rounded-[10px] p-1.5 hover:bg-subtle transition-colors text-left"
                   aria-label="User account menu"
                 >
-                  <div className="h-8 w-8 rounded-full bg-black/5 dark:bg-white/6 text-text-main flex items-center justify-center text-xs font-semibold shrink-0">
+                  <div className="h-8 w-8 rounded-full bg-fill-subtle text-text-main flex items-center justify-center text-xs font-semibold shrink-0">
                     {initials}
                   </div>
                   <div className="flex-1 min-w-0">
@@ -224,7 +224,7 @@ export default function Sidebar({ onOpenCmd }) {
                     className="w-11 h-11 flex items-center justify-center rounded-[10px] hover:bg-subtle transition-colors"
                     aria-label="User account menu"
                   >
-                    <div className="h-8 w-8 rounded-full bg-black/5 dark:bg-white/6 text-text-main flex items-center justify-center text-xs font-semibold shrink-0">
+                    <div className="h-8 w-8 rounded-full bg-fill-subtle text-text-main flex items-center justify-center text-xs font-semibold shrink-0">
                       {initials}
                     </div>
                   </button>

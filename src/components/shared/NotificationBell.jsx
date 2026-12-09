@@ -110,7 +110,7 @@ export default function NotificationBell() {
         <div className="relative" ref={dropdownRef}>
             <button
                 onClick={() => setOpen(prev => !prev)}
-                className="relative h-8 w-8 flex items-center justify-center rounded-[10px] bg-black/5 dark:bg-white/6 hover:bg-black/8 dark:hover:bg-white/10 text-text-sub hover:text-text-main transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="relative h-8 w-8 flex items-center justify-center rounded-[10px] bg-fill-subtle hover:bg-fill-subtle-hover text-text-sub hover:text-text-main transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 title="Notifications"
             >
                 <Bell size={16} />

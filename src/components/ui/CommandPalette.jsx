@@ -148,7 +148,7 @@ export function CommandPalette({ isOpen, onClose }) {
                 placeholder="Type a command or search..."
                 className="w-full bg-transparent text-sm text-text-main placeholder:text-text-dim outline-none"
               />
-              <kbd className="hidden sm:inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-mono text-text-dim bg-black/5 dark:bg-white/8 rounded">
+              <kbd className="hidden sm:inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-mono text-text-dim bg-fill-subtle rounded">
                 ESC
               </kbd>
             </div>
@@ -200,12 +200,12 @@ export function CommandPalette({ isOpen, onClose }) {
             <div className="flex items-center justify-between px-4 py-2 border-t border-border-subtle bg-subtle/50 text-[11px] text-text-dim">
               <div className="flex items-center gap-3">
                 <span className="flex items-center gap-1">
-                  <kbd className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/8 text-text-main font-mono">↑</kbd>
-                  <kbd className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/8 text-text-main font-mono">↓</kbd>
+                  <kbd className="px-1.5 py-0.5 rounded bg-fill-subtle text-text-main font-mono">↑</kbd>
+                  <kbd className="px-1.5 py-0.5 rounded bg-fill-subtle text-text-main font-mono">↓</kbd>
                   to navigate
                 </span>
                 <span className="flex items-center gap-1">
-                  <kbd className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/8 text-text-main font-mono">↵</kbd>
+                  <kbd className="px-1.5 py-0.5 rounded bg-fill-subtle text-text-main font-mono">↵</kbd>
                   to select
                 </span>
               </div>
@@ -259,14 +259,14 @@ export function CommandPaletteTrigger({ onClick, className = '' }) {
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex items-center justify-between h-9 px-3 rounded-[10px] bg-black/5 dark:bg-white/6 hover:bg-black/8 dark:hover:bg-white/10 text-text-sub hover:text-text-main text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${className}`}
+      className={`inline-flex items-center justify-between h-9 px-3 rounded-[10px] bg-fill-subtle hover:bg-fill-subtle-hover text-text-sub hover:text-text-main text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${className}`}
       aria-label="Open command palette"
     >
       <span className="flex items-center gap-2">
         <Search size={14} className="text-text-dim" />
         <span>Search or command...</span>
       </span>
-      <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-text-dim bg-black/5 dark:bg-white/8 rounded border-0">
+      <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-text-dim bg-fill-subtle rounded border-0">
         {isMac ? '⌘K' : 'Ctrl+K'}
       </kbd>
     </button>

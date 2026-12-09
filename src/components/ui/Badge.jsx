@@ -1,7 +1,7 @@
 import React from 'react';
 
 const badgeVariants = {
-  default: 'bg-black/5 dark:bg-white/6 text-text-sub border-border-subtle',
+  default: 'bg-fill-subtle text-text-sub border-border-subtle',
   accent: 'bg-accent/10 text-accent border-accent/20 font-semibold',
   success: 'bg-semantic-success/10 text-semantic-success border-semantic-success/20',
   danger: 'bg-semantic-danger/10 text-semantic-danger border-semantic-danger/20',

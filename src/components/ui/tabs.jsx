@@ -16,7 +16,7 @@ export function Tabs({
       role="tablist"
       aria-label="Tabs"
       className={`inline-flex items-center gap-1 p-1 rounded-md ${
-        variant === 'pill' ? 'bg-black/5 dark:bg-white/6' : 'border-b border-border-subtle p-0 rounded-none w-full'
+        variant === 'pill' ? 'bg-fill-subtle' : 'border-b border-border-subtle p-0 rounded-none w-full'
       } ${className}`}
     >
       {tabs.map((tab) => {

@@ -7,7 +7,7 @@ import Button from '../../../components/ui/Button';
 import Input from '../../../components/ui/Input';
 import EmptyState from '../../../components/ui/EmptyState';
 import Skeleton from '../../../components/ui/Skeleton';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 import {
     createAssignment,
     getAssignments,
@@ -156,7 +156,7 @@ export default function ClassroomPage() {
                                 {workspaceOptions.map((ws) => (
                                     <li
                                         key={ws.id}
-                                        className="flex items-center justify-between rounded-[10px] border border-border-subtle bg-black/5 dark:bg-white/6 px-3.5 py-2.5 transition hover:bg-black/8 dark:hover:bg-white/10"
+                                        className="flex items-center justify-between rounded-[10px] border border-border-subtle bg-fill-subtle hover:bg-fill-subtle-hover px-3.5 py-2.5 transition"
                                     >
                                         <div>
                                             <Link

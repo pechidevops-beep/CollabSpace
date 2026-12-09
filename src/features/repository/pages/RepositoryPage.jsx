@@ -5,7 +5,7 @@ import FileTree from '../../editor/components/FileTree';
 import PageTransition from '../../../components/shared/PageTransition';
 import Button from '../../../components/ui/Button';
 import Skeleton from '../../../components/ui/Skeleton';
-import Card, { CardRow } from '../../../components/ui/Card';
+import Card, { CardRow } from '../../../components/ui/card';
 import ReactMarkdown from 'react-markdown';
 import {
     createRepositoryFile,

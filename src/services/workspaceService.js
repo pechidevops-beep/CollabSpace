@@ -39,17 +39,55 @@ export async function getWorkspaceMembers(workspaceId) {
   const { data, error } = await supabase.rpc('list_workspace_members', {
     workspace_id: workspaceId,
   });
-  if (error) throw error;
-  return (data ?? []).map((m) => ({
-    id: m.user_id,
-    user_id: m.user_id,
-    role: m.role,
-    created_at: m.joined_date,
-    profiles: {
+
+  if (!error) {
+    return (data ?? []).map((m) => ({
       id: m.user_id,
-      full_name: m.full_name,
-      email: m.email,
-    },
+      user_id: m.user_id,
+      role: m.role,
+      created_at: m.joined_date,
+      profiles: {
+        id: m.user_id,
+        full_name: m.full_name,
+        email: m.email,
+      },
+    }));
+  }
+
+  // Fallback when Phase D RPC `list_workspace_members` is not yet deployed on the DB
+  const msg = String(error?.message || '');
+  const isMissingRpc =
+    error?.code === 'PGRST202' ||
+    error?.code === '42883' ||
+    msg.includes('Could not find the function') ||
+    msg.includes('does not exist') ||
+    error?.status === 404;
+
+  if (!isMissingRpc) {
+    throw error;
+  }
+
+  const { data: rows, error: tableError } = await supabase
+    .from('workspace_members')
+    .select('id, user_id, role, created_at, profiles:user_id ( id, full_name, email )')
+    .eq('workspace_id', workspaceId)
+    .order('created_at', { ascending: true });
+
+  if (!tableError) {
+    return rows ?? [];
+  }
+
+  // Secondary fallback if cross-user profiles join is restricted
+  const { data: basicRows, error: basicError } = await supabase
+    .from('workspace_members')
+    .select('id, user_id, role, created_at')
+    .eq('workspace_id', workspaceId)
+    .order('created_at', { ascending: true });
+
+  if (basicError) throw basicError;
+  return (basicRows ?? []).map((m) => ({
+    ...m,
+    profiles: { id: m.user_id, full_name: null, email: null },
   }));
 }
 
@@ -259,11 +297,12 @@ export async function updateMemberRole({ workspaceId, memberId, newRole, actorId
     throw new Error('You do not have permission to change roles.');
   }
 
-  // Prevent changing the owner's role
+  // Prevent changing the owner's role (supports both row id and user_id from RPC)
   const { data: member } = await supabase
     .from('workspace_members')
-    .select('user_id, role')
-    .eq('id', memberId)
+    .select('id, user_id, role')
+    .eq('workspace_id', workspaceId)
+    .or(`id.eq.${memberId},user_id.eq.${memberId}`)
     .maybeSingle();
 
   if (!member) throw new Error('Member not found.');
@@ -277,7 +316,7 @@ export async function updateMemberRole({ workspaceId, memberId, newRole, actorId
   const { data, error } = await supabase
     .from('workspace_members')
     .update({ role: newRole })
-    .eq('id', memberId)
+    .eq('id', member.id)
     .select('*, profiles:user_id ( id, full_name, email )')
     .maybeSingle();
 
@@ -316,8 +355,9 @@ export async function removeMember({ workspaceId, memberId, actorId }) {
 
   const { data: member } = await supabase
     .from('workspace_members')
-    .select('user_id, role')
-    .eq('id', memberId)
+    .select('id, user_id, role')
+    .eq('workspace_id', workspaceId)
+    .or(`id.eq.${memberId},user_id.eq.${memberId}`)
     .maybeSingle();
 
   if (!member) throw new Error('Member not found.');
@@ -326,7 +366,7 @@ export async function removeMember({ workspaceId, memberId, actorId }) {
   const { error } = await supabase
     .from('workspace_members')
     .delete()
-    .eq('id', memberId);
+    .eq('id', member.id);
 
   if (error) throw error;
 

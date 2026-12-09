@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { FileCode, Calendar, FolderGit2, Globe, Lock } from 'lucide-react';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 
 export default function RepositoryCard({ repo }) {
     const isPrivate = repo.visibility === 'private';
@@ -11,13 +11,13 @@ export default function RepositoryCard({ repo }) {
             <Card interactive={true} className="p-5 h-full flex flex-col justify-between">
                 <div>
                     <div className="flex items-start justify-between mb-3.5">
-                        <div className="p-2.5 bg-black/5 dark:bg-white/6 text-accent rounded-[10px] transition-colors">
+                        <div className="p-2.5 bg-fill-subtle text-accent rounded-[10px] transition-colors">
                             <FolderGit2 size={18} />
                         </div>
                         <div className={`text-[10px] font-medium px-2 py-0.5 rounded-full border flex items-center gap-1 ${
                             isPrivate
                                 ? 'text-semantic-warning bg-semantic-warning/10 border-semantic-warning/20'
-                                : 'text-text-dim bg-black/5 dark:bg-white/6 border-border-subtle'
+                                : 'text-text-dim bg-fill-subtle border-border-subtle'
                         }`}>
                             {isPrivate ? <Lock size={10} /> : <Globe size={10} />}
                             <span>{isPrivate ? 'Private' : 'Public'}</span>

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark theme-blue">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
@@ -16,9 +16,7 @@
             document.documentElement.classList.add('light');
             document.documentElement.classList.remove('dark');
           }
-          var accent = localStorage.getItem('collabspace-accent') || 'theme-blue';
           document.documentElement.classList.remove('theme-blue', 'theme-mint', 'theme-amber');
-          document.documentElement.classList.add(accent);
         } catch(e) {}
       })();
     </script>

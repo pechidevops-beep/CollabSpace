@@ -6,7 +6,7 @@ import Input from '../../../components/ui/Input';
 import { ThemeToggle } from '../../../components/ui/ThemeToggle';
 import { User, Shield, Moon } from 'lucide-react';
 
-import Card, { CardRow } from '../../../components/ui/Card';
+import Card, { CardRow } from '../../../components/ui/card';
 
 export default function SettingsPage() {
   const { user, profile, updateProfile } = useAuth();

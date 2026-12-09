@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, GraduationCap, Users } from 'lucide-react';
 import Badge from '../../../components/ui/Badge';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 
 export default function WorkspaceCard({ workspace, onDelete, isDeleting }) {
     const isClassroom = workspace.type === 'classroom';
@@ -12,7 +12,7 @@ export default function WorkspaceCard({ workspace, onDelete, isDeleting }) {
             <Link to={`/app/workspace/${workspace.id}`} className="block h-full flex flex-col justify-between">
                 <div>
                     <div className="flex justify-between items-start mb-3.5">
-                        <div className="p-2.5 rounded-[10px] bg-black/5 dark:bg-white/6 text-accent">
+                        <div className="p-2.5 rounded-[10px] bg-fill-subtle text-accent">
                             {isClassroom ? <GraduationCap size={18} /> : <Users size={18} />}
                         </div>
                         <div className="flex items-center gap-2">

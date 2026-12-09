@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import LandingPage from './LandingPage';
 import LoginPage from '../features/auth/pages/LoginPage';
@@ -34,6 +34,16 @@ function RequireAuth({ children }) {
   return children;
 }
 
+function RedirectRepoEditor() {
+  const { workspaceId, repoId } = useParams();
+  return <Navigate to={`/app/workspace/${workspaceId}/editor/${repoId}`} replace />;
+}
+
+function RedirectLegacyClassroom() {
+  const { workspaceId } = useParams();
+  return <Navigate to={`/app/workspace/${workspaceId}/assessments`} replace />;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -57,7 +67,9 @@ export default function App() {
         <Route path="workspace/:workspaceId" element={<WorkspaceLayout />}>
           <Route index element={<WorkspacePage />} />
           <Route path="repo/:repoId" element={<RepositoryPage />} />
+          <Route path="repo/:repoId/editor" element={<RedirectRepoEditor />} />
           <Route path="assessments" element={<ClassroomPage />} />
+          <Route path="classroom" element={<RedirectLegacyClassroom />} />
           <Route path="assessments/assignment/:assignmentId" element={<AssignmentPage />} />
           <Route
             path="editor/:repoId"

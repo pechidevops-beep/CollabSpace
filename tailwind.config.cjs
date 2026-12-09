@@ -27,6 +27,9 @@ module.exports = {
         'border-dim': 'var(--border-subtle)',
         'border-strong': 'rgba(var(--color-border), 0.12)',
 
+        'fill-subtle': 'var(--fill-subtle)',
+        'fill-subtle-hover': 'var(--fill-subtle-hover)',
+
         semantic: {
           success: 'rgb(var(--color-success) / <alpha-value>)',
           danger: 'rgb(var(--color-danger) / <alpha-value>)',
@@ -94,6 +97,10 @@ module.exports = {
         '2xl': '16px',
         '3xl': '16px',
         full: '9999px',
+      },
+      opacity: {
+        6: '0.06',
+        8: '0.08',
       },
       boxShadow: {
         glass: '0 8px 32px 0 rgba(0, 0, 0, 0.25)',

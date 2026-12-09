@@ -7,11 +7,12 @@ import Button from '../../../components/ui/Button';
 import Input from '../../../components/ui/Input';
 import EmptyState from '../../../components/ui/EmptyState';
 import Skeleton from '../../../components/ui/Skeleton';
-import Card, { CardRow } from '../../../components/ui/Card';
+import Card, { CardRow } from '../../../components/ui/card';
 import { createRepository, getRepositories, validateRepositoryName } from '../../../services/repositoryService';
 import {
     getWorkspaceById,
     getWorkspaceMembers,
+    getWorkspaceMemberRole,
     regenerateJoinCode,
     updateMemberRole,
     removeMember,
@@ -56,17 +57,33 @@ export default function WorkspacePage() {
             setLoading(true);
             setError('');
             try {
-                const [wsData, repoData, memberData] = await Promise.all([
+                const [wsRes, repoRes, memberRes] = await Promise.allSettled([
                     getWorkspaceById(workspaceId),
                     getRepositories(workspaceId),
                     getWorkspaceMembers(workspaceId),
                 ]);
 
-                setWorkspace(wsData);
-                setRepositories(repoData ?? []);
-                setMembers(memberData ?? []);
-                const myRole = (memberData ?? []).find((m) => m.user_id === user?.id)?.role ?? null;
-                setCurrentRole(myRole);
+                if (wsRes.status === 'fulfilled') {
+                    setWorkspace(wsRes.value);
+                } else {
+                    setError(wsRes.reason?.message ?? 'Failed to load workspace');
+                }
+
+                if (repoRes.status === 'fulfilled') {
+                    setRepositories(repoRes.value ?? []);
+                } else if (wsRes.status === 'fulfilled') {
+                    setError(prev => prev || repoRes.reason?.message || 'Failed to load repositories');
+                }
+
+                if (memberRes.status === 'fulfilled') {
+                    const memberData = memberRes.value ?? [];
+                    setMembers(memberData);
+                    const myRole = memberData.find((m) => m.user_id === user?.id)?.role ?? null;
+                    setCurrentRole(myRole);
+                } else if (wsRes.status === 'fulfilled' && user?.id) {
+                    const fallbackRole = await getWorkspaceMemberRole(workspaceId, user.id).catch(() => null);
+                    setCurrentRole(fallbackRole);
+                }
             } catch (e) {
                 setError(e.message ?? 'Failed to load workspace');
             }

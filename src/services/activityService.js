@@ -9,12 +9,28 @@ export async function logActivity({
   message = null,
   metadata = null,
 }) {
+  let resolvedWorkspaceId = workspaceId;
+  if (!resolvedWorkspaceId && repositoryId) {
+    const { data: repo } = await supabase
+      .from('repositories')
+      .select('workspace_id')
+      .eq('id', repositoryId)
+      .maybeSingle();
+    resolvedWorkspaceId = repo?.workspace_id ?? null;
+  }
+
+  let resolvedActorId = actorId;
+  if (!resolvedActorId) {
+    const { data: authData } = await supabase.auth.getUser().catch(() => ({ data: null }));
+    resolvedActorId = authData?.user?.id ?? null;
+  }
+
   const { data, error } = await supabase
     .from('activities')
     .insert({
       type,
-      actor_id: actorId,
-      workspace_id: workspaceId,
+      actor_id: resolvedActorId,
+      workspace_id: resolvedWorkspaceId,
       repository_id: repositoryId,
       assignment_id: assignmentId,
       message,
@@ -23,7 +39,10 @@ export async function logActivity({
     .select('*')
     .maybeSingle();
 
-  if (error) throw error;
+  if (error) {
+    console.warn('[activity] Insert skipped:', error.message);
+    return null;
+  }
   return data;
 }
 

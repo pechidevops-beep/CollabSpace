@@ -132,7 +132,7 @@ export default function Topbar({ onOpenCmd }) {
           trigger={
             <button
               type="button"
-              className="h-8 w-8 rounded-full bg-black/5 dark:bg-white/6 hover:bg-black/8 dark:hover:bg-white/10 text-text-main flex items-center justify-center text-xs font-semibold hover:scale-105 active:scale-95 transition-transform"
+              className="h-8 w-8 rounded-full bg-fill-subtle hover:bg-fill-subtle-hover text-text-main flex items-center justify-center text-xs font-semibold hover:scale-105 active:scale-95 transition-transform"
               aria-label="User profile menu"
             >
               {initials}

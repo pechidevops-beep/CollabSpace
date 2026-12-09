@@ -3,7 +3,7 @@ import { LayoutGrid, FolderGit2, Users } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { getDashboardStats } from '../../../services/workspaceService';
 import Skeleton from '../../../components/ui/Skeleton';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 
 export default function DashboardStats({ workspaces = [], loading = false }) {
   const { user } = useAuth();
@@ -45,7 +45,7 @@ export default function DashboardStats({ workspaces = [], loading = false }) {
         const Icon = stat.icon;
         return (
           <div key={stat.label} className="flex items-center gap-3.5 sm:px-4 first:sm:pl-1 last:sm:pr-1 pt-2 sm:pt-0 first:pt-0">
-            <div className="h-9 w-9 rounded-[10px] bg-black/5 dark:bg-white/6 flex items-center justify-center text-accent shrink-0">
+            <div className="h-9 w-9 rounded-[10px] bg-fill-subtle flex items-center justify-center text-accent shrink-0">
               <Icon size={16} />
             </div>
             <div>

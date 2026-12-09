@@ -5,11 +5,11 @@ const variantClasses = {
   primary:
     'bg-accent text-on-accent border border-transparent shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_1px_2px_rgba(0,0,0,0.08)] hover:-translate-y-[1px] hover:brightness-105 active:scale-[0.98]',
   secondary:
-    'bg-black/5 hover:bg-black/8 dark:bg-white/6 dark:hover:bg-white/10 text-text-main border-0 active:scale-[0.98]',
+    'bg-fill-subtle hover:bg-fill-subtle-hover text-text-main border-0 active:scale-[0.98]',
   outline:
-    'bg-black/5 hover:bg-black/8 dark:bg-white/6 dark:hover:bg-white/10 text-text-main border-0 active:scale-[0.98]',
+    'bg-fill-subtle hover:bg-fill-subtle-hover text-text-main border-0 active:scale-[0.98]',
   ghost:
-    'bg-transparent text-text-sub hover:text-text-main hover:bg-black/5 dark:hover:bg-white/6 border-0 active:scale-[0.98]',
+    'bg-transparent text-text-sub hover:text-text-main hover:bg-fill-subtle border-0 active:scale-[0.98]',
   danger:
     'bg-semantic-danger text-white hover:opacity-90 border border-transparent active:scale-[0.98]',
 };

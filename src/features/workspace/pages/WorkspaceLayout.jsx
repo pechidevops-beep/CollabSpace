@@ -3,7 +3,7 @@ import { Outlet, NavLink, useParams, Link, useLocation } from 'react-router-dom'
 import { getWorkspaceById } from '../../../services/workspaceService';
 import { LayoutGrid, BookOpen } from 'lucide-react';
 import Skeleton from '../../../components/ui/Skeleton';
-import Card from '../../../components/ui/Card';
+import Card from '../../../components/ui/card';
 
 export default function WorkspaceLayout() {
     const { workspaceId } = useParams();
@@ -67,7 +67,7 @@ export default function WorkspaceLayout() {
     ];
 
     return (
-        <div className="space-y-0 animate-fade-up">
+        <div className="animate-fade-up">
             {/* Single Workspace Header */}
             <header className="mb-6">
                 <h1 className="text-xl sm:text-2xl font-semibold text-text-main tracking-tight">{workspace.name}</h1>
@@ -76,8 +76,8 @@ export default function WorkspaceLayout() {
                 </p>
             </header>
 
-            {/* Tab Navigation with strict 24px (mb-6) spacing below */}
-            <nav className="flex items-center gap-1 border-b border-border-subtle mb-6" aria-label="Workspace tabs">
+            {/* Tab Navigation */}
+            <nav className="flex items-center gap-1 border-b border-border-subtle" aria-label="Workspace tabs">
                 {tabs.map((tab) => (
                     <NavLink
                         key={tab.to}
@@ -96,8 +96,10 @@ export default function WorkspaceLayout() {
                 ))}
             </nav>
 
-            {/* Child route content */}
-            <Outlet />
+            {/* Child route content with strict 24px gap */}
+            <div className="pt-6">
+                <Outlet />
+            </div>
         </div>
     );
 }
