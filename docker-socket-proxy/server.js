@@ -210,9 +210,9 @@ function openRawUpstreamSocket(cfg = {}) {
     const uPort = cfg.upstreamPort ?? DOCKER_UPSTREAM_PORT;
     const sockPath = cfg.dockerSocketPath ?? DOCKER_SOCKET_PATH;
     if (uHost && uPort > 0) {
-        return net.connect({ host: uHost, port: uPort });
+        return net.connect({ host: uHost, port: uPort, allowHalfOpen: true });
     }
-    return net.connect({ path: sockPath });
+    return net.connect({ path: sockPath, allowHalfOpen: true });
 }
 
 function sendJson(res, statusCode, payload) {
@@ -521,6 +521,7 @@ function forwardHttpRequest(req, res, targetPath, bodyBuffer = null, cfg = {}) {
     const reqOpts = getUpstreamConnectOptions(targetPath, req.method, headers, cfg);
     const upstreamReq = http.request(reqOpts, (upstreamRes) => {
         res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+        res.flushHeaders();
         upstreamRes.pipe(res);
     });
 
@@ -575,7 +576,7 @@ function matchContainerAction(strippedPath) {
 }
 
 function createSocketProxyServer(cfg = {}) {
-    const server = http.createServer(async (req, res) => {
+    const server = http.createServer({ allowHalfOpen: true }, async (req, res) => {
         const parsed = url.parse(req.url || '/', true);
         const strippedPath = stripVersionPrefix(parsed.pathname || '/');
         const method = (req.method || 'GET').toUpperCase();
