@@ -617,13 +617,14 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
     });
     assert.equal(ownerRegenErr, null);
     assert.match(newCode, /^TEAM-[A-Z0-9]{8}$/);
-    // 5. Separate rate-limiting: regeneration attempts use action='regenerate' and do not consume action='join' attempts
-    const { count: regenCount } = await adminClient
+    // 5. Separate rate-limiting: failed regeneration attempt by studentA logs action='regenerate'
+    const { count: regenCount, error: regenQueryErr } = await adminClient
       .from('join_attempts')
       .select('*', { count: 'exact', head: true })
-      .eq('user_id', users.owner.id)
+      .eq('user_id', users.studentA.id)
       .eq('action', 'regenerate');
-    assert.ok(regenCount >= 1, 'Regenerate attempt must be logged with action = regenerate');
+    assert.equal(regenQueryErr, null);
+    assert.ok(regenCount >= 1, 'Failed regenerate attempt must be logged with action = regenerate');
 
     // Cleanup
     await adminClient.from('workspaces').delete().eq('id', wsWithWeakCode.id);
