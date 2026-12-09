@@ -94,8 +94,13 @@ test('Docker Socket Proxy policy unit and integration tests', async (t) => {
 
         if (/^\/v\d+\.\d+\/containers\/[^/]+\/(start|kill|wait|logs)$/.test(parsed.pathname || '') ||
             (req.method === 'DELETE' && /^\/v\d+\.\d+\/containers\/[^/]+$/.test(parsed.pathname || ''))) {
-            res.writeHead(204);
-            return res.end();
+            // Wait for full upstream request termination (verifies async proxy doesn't stall empty-body POSTs)
+            req.resume();
+            req.on('end', () => {
+                res.writeHead(204);
+                res.end();
+            });
+            return;
         }
 
         res.writeHead(200);
@@ -136,9 +141,15 @@ test('Docker Socket Proxy policy unit and integration tests', async (t) => {
         assert.ok(parsedFilters.label.includes('collabspace=true'));
     });
 
-    await t.test('allows compliant sandboxed POST /containers/create (including java compile /out)', async () => {
+    await t.test('allows compliant sandboxed POST /containers/create (including java compile /out and -exec runId)', async () => {
         const res = await httpCall(proxyPort, 'POST', '/v1.45/containers/create?name=collabspace-run-1', validSandboxPayload());
         assert.equal(res.status, 201);
+
+        const execRunIdPayload = validSandboxPayload({
+            Labels: { collabspace: 'true', 'collabspace.runId': 'r1-exec' },
+        });
+        const execRes = await httpCall(proxyPort, 'POST', '/v1.45/containers/create?name=collabspace-run-r1-exec', execRunIdPayload);
+        assert.equal(execRes.status, 201);
 
         const javaCompilePayload = validSandboxPayload({
             Image: 'collabspace-java:latest',
@@ -210,6 +221,7 @@ test('Docker Socket Proxy policy unit and integration tests', async (t) => {
     await t.test('allows create/start/kill/rm/inspect on collabspace=true container and blocks others with 403', async () => {
         assert.equal((await httpCall(proxyPort, 'GET', '/v1.45/containers/collabspace-run-1/json')).status, 200);
         assert.equal((await httpCall(proxyPort, 'POST', '/v1.45/containers/collabspace-run-1/start')).status, 204);
+        assert.equal((await httpCall(proxyPort, 'POST', '/v1.45/containers/collabspace-run-1/wait?condition=next-exit')).status, 204);
         assert.equal((await httpCall(proxyPort, 'POST', '/v1.45/containers/collabspace-run-1/kill')).status, 204);
         assert.equal((await httpCall(proxyPort, 'DELETE', '/v1.45/containers/collabspace-run-1')).status, 204);
 

@@ -318,10 +318,10 @@ function validateContainerCreate(bodyObj, queryName, cfg = {}) {
     }
 
     const rawRunId = typeof labels['collabspace.runId'] === 'string' ? labels['collabspace.runId'] : '';
-    if (!/^[a-zA-Z0-9-]{2,64}(?:-compile)?$/.test(rawRunId)) {
+    if (!/^[a-zA-Z0-9-]{2,64}(?:-compile|-exec)?$/.test(rawRunId)) {
         return 'Container must include a valid collabspace.runId label';
     }
-    const baseRunRoot = `collabspace-${rawRunId.replace(/-compile$/, '')}`;
+    const baseRunRoot = `collabspace-${rawRunId.replace(/(?:-compile|-exec)$/, '')}`;
 
     const allowedImages = cfg.allowedImages || ALLOWED_IMAGES;
     if (!bodyObj.Image || !allowedImages.has(bodyObj.Image)) {
@@ -534,9 +534,30 @@ function forwardHttpRequest(req, res, targetPath, bodyBuffer = null, cfg = {}) {
 
     if (bodyBuffer !== null) {
         upstreamReq.end(bodyBuffer);
+    } else if (req.readableEnded) {
+        upstreamReq.end();
     } else {
         req.pipe(upstreamReq);
     }
+}
+
+function readSmallRequestBody(req, maxBytes = 65536) {
+    return new Promise((resolve, reject) => {
+        if (req.readableEnded) return resolve(Buffer.alloc(0));
+        const chunks = [];
+        let total = 0;
+        req.on('data', (chunk) => {
+            total += chunk.length;
+            if (total > maxBytes) {
+                reject(new Error('Request body too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => resolve(Buffer.concat(chunks)));
+        req.on('error', reject);
+    });
 }
 
 function matchContainerAction(strippedPath) {
@@ -620,12 +641,21 @@ function createSocketProxyServer(cfg = {}) {
                 });
             }
 
+            let preReadBody = null;
+            if (action !== 'attach') {
+                try {
+                    preReadBody = await readSmallRequestBody(req);
+                } catch {
+                    return sendJson(res, 413, { message: 'Request body too large' });
+                }
+            }
+
             const check = await verifyCollabspaceContainer(id, cfg);
             if (!check.allowed) {
                 return sendJson(res, check.statusCode, { message: check.reason });
             }
 
-            return forwardHttpRequest(req, res, req.url, null, cfg);
+            return forwardHttpRequest(req, res, req.url, preReadBody, cfg);
         }
 
         // Default deny for everything else (/exec, /images, /volumes, /networks, /build, /swarm, etc.)
@@ -645,6 +675,7 @@ function createSocketProxyServer(cfg = {}) {
             return sendRawSocketError(clientSocket, 403, 'Forbidden upgrade endpoint');
         }
 
+        clientSocket.pause();
         const check = await verifyCollabspaceContainer(target.id, cfg);
         if (!check.allowed) {
             return sendRawSocketError(clientSocket, check.statusCode, check.reason);
@@ -661,6 +692,7 @@ function createSocketProxyServer(cfg = {}) {
             if (head && head.length > 0) upstream.write(head);
             upstream.pipe(clientSocket);
             clientSocket.pipe(upstream);
+            clientSocket.resume();
         });
 
         upstream.on('error', (err) => {
