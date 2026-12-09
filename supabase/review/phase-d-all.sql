@@ -1465,10 +1465,16 @@ CREATE POLICY "workspace_members_delete" ON public.workspace_members
 -- 4. REPOSITORIES & REPO-TIED OBJECTS
 -- ============================================================================
 
--- Repositories
+-- Repositories (include inline creator/writer check so INSERT ... RETURNING passes before snapshot sees the new row)
 CREATE POLICY "repositories_select" ON public.repositories
   FOR SELECT TO authenticated
-  USING (app_private.can_read_repo(id, (SELECT auth.uid())));
+  USING (
+    app_private.can_read_repo(id, (SELECT auth.uid()))
+    OR (
+      created_by = (SELECT auth.uid())
+      AND app_private.is_workspace_role(workspace_id, ARRAY['owner'::text, 'admin'::text, 'contributor'::text], (SELECT auth.uid()))
+    )
+  );
 
 CREATE POLICY "repositories_insert" ON public.repositories
   FOR INSERT TO authenticated

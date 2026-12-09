@@ -122,7 +122,7 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
     classroomWorkspace = wsClass;
 
     // Add members using adminClient in harness only
-    await adminClient.from('workspace_members').insert([
+    const { error: memErr } = await adminClient.from('workspace_members').insert([
       // Team members
       { workspace_id: teamWorkspace.id, user_id: users.admin.id, role: 'admin' },
       { workspace_id: teamWorkspace.id, user_id: users.studentA.id, role: 'contributor' },
@@ -133,6 +133,7 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       { workspace_id: classroomWorkspace.id, user_id: users.studentB.id, role: 'contributor' },
       { workspace_id: classroomWorkspace.id, user_id: users.viewer.id, role: 'viewer' },
     ]);
+    if (memErr) throw memErr;
 
     // Student A creates repo in Classroom
     const { data: repoA, error: repoErr } = await clients.studentA
