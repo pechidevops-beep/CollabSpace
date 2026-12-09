@@ -1,10 +1,49 @@
 const crypto = require('crypto');
 const jose = require('jose');
 
-// In-memory token verification cache: SHA-256(token) -> { user, expiresAt }
+// In-memory bounded LRU token verification cache: SHA-256(token) -> { user, expiresAt }
 // NOTE: Cache keys are cryptographically hashed tokens, never raw tokens
 const tokenCache = new Map();
 const CACHE_TTL_MS = 60 * 1000; // 1 minute
+const MAX_TOKEN_CACHE_SIZE = parseInt(process.env.MAX_TOKEN_CACHE_SIZE || '5000', 10);
+
+function getTokenCacheEntry(cacheKey) {
+    const cached = tokenCache.get(cacheKey);
+    if (!cached) return null;
+    if (cached.expiresAt <= Date.now()) {
+        tokenCache.delete(cacheKey);
+        return null;
+    }
+    // Refresh LRU recency
+    tokenCache.delete(cacheKey);
+    tokenCache.set(cacheKey, cached);
+    return cached;
+}
+
+function setTokenCacheEntry(cacheKey, user) {
+    const now = Date.now();
+    let expiresAt = now + CACHE_TTL_MS;
+
+    // Never cache a token beyond its own JWT exp claim
+    if (typeof user?.exp === 'number' && Number.isFinite(user.exp)) {
+        const jwtExpMs = user.exp * 1000;
+        if (jwtExpMs <= now) {
+            return;
+        }
+        expiresAt = Math.min(expiresAt, jwtExpMs);
+    }
+
+    if (tokenCache.has(cacheKey)) {
+        tokenCache.delete(cacheKey);
+    } else if (tokenCache.size >= MAX_TOKEN_CACHE_SIZE) {
+        const oldestKey = tokenCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            tokenCache.delete(oldestKey);
+        }
+    }
+
+    tokenCache.set(cacheKey, { user, expiresAt });
+}
 
 // Cached remote JWKS set instance
 let remoteJWKS = null;
@@ -267,8 +306,8 @@ async function requireAuth(req, res, next) {
 
         // Check memory cache using SHA-256 hash of token as key (never store raw token)
         const cacheKey = hashToken(token);
-        const cached = tokenCache.get(cacheKey);
-        if (cached && cached.expiresAt > Date.now()) {
+        const cached = getTokenCacheEntry(cacheKey);
+        if (cached) {
             req.user = cached.user;
             req.userId = cached.user.id || cached.user.sub;
             return next();
@@ -305,11 +344,8 @@ async function requireAuth(req, res, next) {
             });
         }
 
-        // Cache the verified user by token hash
-        tokenCache.set(cacheKey, {
-            user,
-            expiresAt: Date.now() + CACHE_TTL_MS,
-        });
+        // Cache the verified user by token hash (clamped to JWT exp)
+        setTokenCacheEntry(cacheKey, user);
 
         req.user = user;
         req.userId = user.id || user.sub;
@@ -329,5 +365,8 @@ module.exports = {
     verifyWithSupabase,
     hashToken,
     tokenCache,
+    getTokenCacheEntry,
+    setTokenCacheEntry,
+    MAX_TOKEN_CACHE_SIZE,
     getAuthConfig,
 };

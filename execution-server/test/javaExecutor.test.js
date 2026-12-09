@@ -49,3 +49,22 @@ test('javaExecutor: class name allowlist blocks malicious names', () => {
     assert.strictEqual(JAVA_CLASS_RE.test('Main|cat'), false);
     assert.strictEqual(JAVA_CLASS_RE.test('Main`id`'), false);
 });
+
+test('javaExecutor: preferredEntry selects the requested main class and ignores commented main', () => {
+    const tmp = path.join(os.tmpdir(), `collabspace-java-pref-${uuidv4()}`);
+    fs.mkdirSync(tmp, { recursive: true });
+
+    try {
+        fs.writeFileSync(
+            path.join(tmp, 'Alpha.java'),
+            '// public static void main(String[] args) {}\npublic class Alpha { public static void main(String[] args) {} }'
+        );
+        fs.writeFileSync(
+            path.join(tmp, 'Beta.java'),
+            'public class Beta { public static void main(String[] args) {} }'
+        );
+        assert.strictEqual(detectMainClass(tmp, 'Beta.java'), 'Beta');
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});

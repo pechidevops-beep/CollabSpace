@@ -5,9 +5,9 @@
 // 3. Bounded queue with timeout (default: max 20 queued, 15s timeout)
 // 4. Returns 429 + Retry-After when limits/queue are exhausted
 
-const MAX_CONCURRENT_RUNS = parseInt(process.env.MAX_CONCURRENT_RUNS || '4', 10);
+const MAX_CONCURRENT_RUNS = parseInt(process.env.MAX_CONCURRENT_RUNS || '8', 10);
 const MAX_USER_CONCURRENCY = parseInt(process.env.MAX_USER_CONCURRENCY || '1', 10);
-const MAX_QUEUE_SIZE = parseInt(process.env.MAX_QUEUE_SIZE || '20', 10);
+const MAX_QUEUE_SIZE = parseInt(process.env.MAX_QUEUE_SIZE || '40', 10);
 const QUEUE_TIMEOUT_MS = parseInt(process.env.QUEUE_TIMEOUT_MS || '15000', 10);
 
 let activeGlobalRuns = 0;

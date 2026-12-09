@@ -21,7 +21,8 @@ async function createTempDir(runId) {
     if (!/^[0-9a-f\-]{36}$/i.test(runId)) {
         throw new Error('Invalid run ID format.');
     }
-    const dir = path.join(os.tmpdir(), `collabspace-${runId}`);
+    const baseTmp = process.env.SANDBOX_TMP_DIR || os.tmpdir();
+    const dir = path.join(baseTmp, `collabspace-${runId}`);
     fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
     try {
         fs.chmodSync(dir, 0o755);

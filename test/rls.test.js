@@ -47,6 +47,7 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
   const runId = crypto.randomUUID().slice(0, 8);
   let teamWorkspace;
   let classroomWorkspace;
+  let teamRepo;
   let studentARepo;
   let assignment;
   let submissionA;
@@ -421,6 +422,7 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       .select('*')
       .single();
     assert.equal(repoErr, null);
+    teamRepo = repo;
 
     const { error: fileErr } = await clients.studentA
       .from('repository_files')
@@ -717,9 +719,22 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
     assert.ok(immutableAuthorErr !== null && immutableAuthorErr.message.includes('author_id is immutable'), 'author_id must be immutable');
 
     // 3. repository_id is immutable (Item 3)
+    let targetRepoId = teamRepo?.id;
+    if (!targetRepoId) {
+      const { data: fallbackRepo } = await clients.owner
+        .from('repositories')
+        .insert({
+          workspace_id: teamWorkspace.id,
+          name: 'immutable-target-repo',
+          created_by: users.owner.id,
+        })
+        .select('id')
+        .single();
+      targetRepoId = fallbackRepo.id;
+    }
     const { error: immutableRepoErr } = await clients.owner
       .from('pull_requests')
-      .update({ repository_id: teamRepo.id })
+      .update({ repository_id: targetRepoId })
       .eq('id', pr.id);
     assert.ok(immutableRepoErr !== null && immutableRepoErr.message.includes('repository_id is immutable'), 'repository_id must be immutable');
 

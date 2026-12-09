@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.env
+.env.test
+qa-screens
+execution-server/node_modules
+*.log
+build_error.txt
+build_output.txt

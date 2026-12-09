@@ -26,6 +26,12 @@ test('pythonExecutor: detects prioritized entry point filenames', () => {
         detectEntryPoint([{ path: 'custom_script.py' }]),
         'custom_script.py'
     );
+
+    // preferredEntry overrides priority order when present
+    assert.strictEqual(
+        detectEntryPoint([{ path: 'main.py' }, { path: 'exercise2.py' }], 'exercise2.py'),
+        'exercise2.py'
+    );
 });
 
 test('pythonExecutor: rejects shell injection payloads in filenames', () => {
