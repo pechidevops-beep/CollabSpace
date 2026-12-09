@@ -188,11 +188,12 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       // Clean up join_attempts for test users
       const userIds = Object.values(users).map((u) => u.id).filter(Boolean);
       if (userIds.length > 0) {
-        await adminClient
-          .from('join_attempts')
-          .delete()
-          .in('user_id', userIds)
-          .catch(() => {});
+        try {
+          await adminClient
+            .from('join_attempts')
+            .delete()
+            .in('user_id', userIds);
+        } catch {}
       }
 
       // Delete test users (cascades workspaces, memberships, etc.)
