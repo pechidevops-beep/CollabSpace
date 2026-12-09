@@ -72,7 +72,10 @@ BEGIN
 END;
 $$;
 
-ALTER TABLE public.workspaces ALTER COLUMN join_code SET DEFAULT public.generate_join_code();
+-- Before-insert trigger tr_enforce_workspace_join_code always assigns join_code via
+-- SECURITY DEFINER generate_join_code(); drop column DEFAULT so authenticated callers
+-- do not require direct EXECUTE on generate_join_code().
+ALTER TABLE public.workspaces ALTER COLUMN join_code DROP DEFAULT;
 
 -- Rate-limiting table for join and regeneration attempts (Item 4 & 5)
 CREATE TABLE IF NOT EXISTS public.join_attempts (
@@ -803,9 +806,7 @@ GRANT EXECUTE ON FUNCTION public.cleanup_expired_join_attempts() TO authenticate
 -- ============================================================================
 
 REVOKE ALL ON FUNCTION public.handle_workspace_created() FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.generate_join_code() FROM PUBLIC, anon;
--- workspaces.join_code DEFAULT evaluates public.generate_join_code() as caller on INSERT
-GRANT EXECUTE ON FUNCTION public.generate_join_code() TO authenticated;
+REVOKE ALL ON FUNCTION public.generate_join_code() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.enforce_workspace_join_code() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.validate_submission_update() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.validate_workspace_update() FROM PUBLIC, anon;
