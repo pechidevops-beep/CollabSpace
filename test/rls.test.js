@@ -788,4 +788,97 @@ describe('Phase D: Supabase RLS & Role Matrix Security Tests', () => {
       .eq('id', pr.id);
     assert.equal(ownerUnmergeErr, null, 'Owner can change status from merged');
   });
+
+  test('20. Prove: created_by spoofing on repositories fails, others cannot read, and classroom isolation holds', async (t) => {
+    if (!SERVICE_ROLE_KEY) return t.skip('Requires live test environment credentials');
+
+    // 1. Contributor cannot insert repo with someone else's created_by in classroom
+    const { error: spoofClassroomErr } = await clients.studentA
+      .from('repositories')
+      .insert({
+        workspace_id: classroomWorkspace.id,
+        name: 'spoofed-by-student-a',
+        created_by: users.studentB.id,
+      })
+      .select('*');
+    assert.ok(spoofClassroomErr !== null, 'Student A must be blocked from inserting repo with Student B created_by');
+
+    // 2. Even admin cannot insert repo with someone else's created_by in team workspace
+    const { error: spoofTeamErr } = await clients.admin
+      .from('repositories')
+      .insert({
+        workspace_id: teamWorkspace.id,
+        name: 'spoofed-by-admin',
+        created_by: users.studentA.id,
+      })
+      .select('*');
+    assert.ok(spoofTeamErr !== null, 'Admin must be blocked from inserting repo with another user created_by');
+
+    // 3. NULL created_by is blocked
+    const { error: nullCreatorErr } = await clients.studentA
+      .from('repositories')
+      .insert({
+        workspace_id: classroomWorkspace.id,
+        name: 'spoofed-null-creator',
+        created_by: null,
+      });
+    assert.ok(nullCreatorErr !== null, 'NULL created_by must be blocked by WITH CHECK');
+
+    // Confirm spoofed rows were never persisted
+    const { data: leakedRows } = await adminClient
+      .from('repositories')
+      .select('id, name')
+      .in('name', ['spoofed-by-student-a', 'spoofed-by-admin', 'spoofed-null-creator']);
+    assert.equal(leakedRows?.length || 0, 0, 'No spoofed repository rows should exist');
+
+    // 4. Classroom isolation holds: other students/viewers/outsiders cannot read or mutate Student A repo
+    for (const [label, client] of [
+      ['studentB', clients.studentB],
+      ['viewer', clients.viewer],
+      ['outsider', clients.outsider],
+    ]) {
+      const { data: readAttempt } = await client
+        .from('repositories')
+        .select('*')
+        .eq('id', studentARepo.id);
+      assert.equal(readAttempt?.length || 0, 0, `${label} must not read Student A classroom repo`);
+    }
+
+    const { error: insertFileErr } = await clients.studentB
+      .from('repository_files')
+      .insert({
+        repository_id: studentARepo.id,
+        name: 'hijack.py',
+        content: 'print("pwned")',
+      });
+    assert.ok(insertFileErr !== null, 'Student B must not write files into Student A classroom repo');
+
+    const { data: updateRows, error: updateErr } = await clients.studentB
+      .from('repositories')
+      .update({ name: 'hijacked-name' })
+      .eq('id', studentARepo.id)
+      .select('*');
+    assert.ok(updateErr !== null || (updateRows?.length || 0) === 0, 'Student B must not update Student A repo');
+
+    const { data: deleteRows, error: deleteErr } = await clients.studentB
+      .from('repositories')
+      .delete()
+      .eq('id', studentARepo.id)
+      .select('*');
+    assert.ok(deleteErr !== null || (deleteRows?.length || 0) === 0, 'Student B must not delete Student A repo');
+
+    // 5. Classroom staff (owner and admin) retain read visibility
+    for (const [label, client] of [['owner', clients.owner], ['admin', clients.admin]]) {
+      const { data: staffRead, error: staffErr } = await client
+        .from('repositories')
+        .select('id')
+        .eq('id', studentARepo.id);
+      assert.equal(staffErr, null);
+      assert.equal(staffRead?.length, 1, `Classroom ${label} must retain read access to student repo`);
+    }
+
+    // 6. Direct authenticated RPC execution of generate_join_code is revoked (BEFORE INSERT trigger uses SECURITY DEFINER)
+    const { error: directGenErr } = await clients.owner.rpc('generate_join_code');
+    assert.ok(directGenErr !== null, 'Direct call to generate_join_code must be rejected for authenticated');
+  });
 });
